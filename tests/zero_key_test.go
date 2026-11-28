@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -20,6 +21,24 @@ type Doc struct {
 // Slug has a text key that nothing generates.
 type Slug struct {
 	ID    string
+	Title string
+}
+
+// TokenID is a named 16-byte key type.
+type TokenID [16]byte
+
+// Token has a named 16-byte key that nothing generates.
+type Token struct {
+	ID    TokenID
+	Title string
+}
+
+// HandleID is a named string type, so ids.UUID does not fill it.
+type HandleID string
+
+// Handle has a named string key that nothing generates.
+type Handle struct {
+	ID    HandleID
 	Title string
 }
 
@@ -42,10 +61,12 @@ func (Seat) Configure(b *ant.ModelBuilder[Seat]) { b.Key(&Seats.ID).NotGenerated
 // KeyDB holds a model of each kind of key.
 type KeyDB struct {
 	ant.Context
-	Docs  ant.Table[Doc]
-	Slugs ant.Table[Slug]
-	Memos ant.Table[Memo]
-	Seats ant.Table[Seat]
+	Docs    ant.Table[Doc]
+	Slugs   ant.Table[Slug]
+	Tokens  ant.Table[Token]
+	Handles ant.Table[Handle]
+	Memos   ant.Table[Memo]
+	Seats   ant.Table[Seat]
 }
 
 var (
@@ -62,6 +83,8 @@ func openKeys(t *testing.T, target testdb.Target) *KeyDB {
 	for _, ddl := range []string{
 		`CREATE TABLE docs (id ` + uuids[target.Name] + ` PRIMARY KEY, title VARCHAR(40) NOT NULL)`,
 		`CREATE TABLE slugs (id VARCHAR(40) PRIMARY KEY, title VARCHAR(40) NOT NULL)`,
+		`CREATE TABLE tokens (id ` + uuids[target.Name] + ` PRIMARY KEY, title VARCHAR(40) NOT NULL)`,
+		`CREATE TABLE handles (id VARCHAR(40) PRIMARY KEY, title VARCHAR(40) NOT NULL)`,
 		`CREATE TABLE memos (id ` + uuids[target.Name] + ` PRIMARY KEY, title VARCHAR(40) NOT NULL)`,
 		`CREATE TABLE seats (id BIGINT PRIMARY KEY, title VARCHAR(40) NOT NULL)`,
 	} {
@@ -70,7 +93,7 @@ func openKeys(t *testing.T, target testdb.Target) *KeyDB {
 	}
 
 	t.Cleanup(func() {
-		for _, table := range []string{"docs", "slugs", "memos", "seats"} {
+		for _, table := range []string{"docs", "slugs", "tokens", "handles", "memos", "seats"} {
 			_, _ = target.DB.ExecContext(context.Background(), "DROP TABLE "+table)
 		}
 	})
@@ -110,6 +133,42 @@ func TestConformanceZeroKeyIsRefused(t *testing.T) {
 			refused(t, db.Docs.Insert(ctx, &Doc{Title: "a"}), "Doc.ID")
 			refused(t, db.Slugs.Insert(ctx, &Slug{Title: "a"}), "Slug.ID")
 			require.Zero(t, count(t))
+		})
+
+		t.Run("the generator hint fits the key type", func(t *testing.T) {
+			for _, tc := range []struct {
+				name string
+				err  error
+				hint string
+			}{
+				{
+					name: "a UUID",
+					err:  db.Docs.Insert(ctx, &Doc{Title: "a"}),
+					hint: "generate it with ant.GenerateKey(b, &<probe>.ID, ids.UUIDv7[uuid.UUID]) in Configure, or give",
+				},
+				{
+					name: "any 16-byte type",
+					err:  db.Tokens.Insert(ctx, &Token{Title: "a"}),
+					hint: "generate it with ant.GenerateKey(b, &<probe>.ID, ids.UUIDv7[tests.TokenID]) in Configure, or give",
+				},
+				{
+					name: "a string",
+					err:  db.Slugs.Insert(ctx, &Slug{Title: "a"}),
+					hint: "generate it with ant.GenerateKey(b, &<probe>.ID, ids.UUID) in Configure, or give",
+				},
+				{
+					name: "another type",
+					err:  db.Handles.Insert(ctx, &Handle{Title: "a"}),
+					hint: "generate it with ant.GenerateKey in Configure, or give",
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					require.ErrorIs(t, tc.err, ant.ErrZeroKey)
+					require.ErrorContains(t, tc.err, tc.hint)
+					require.NotContains(t, tc.err.Error(), "uuid.New")
+					require.Equal(t, 1, strings.Count(tc.err.Error(), "nothing generates it"))
+				})
+			}
 		})
 
 		t.Run("InsertMany", func(t *testing.T) {
