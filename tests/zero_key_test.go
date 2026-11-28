@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"database/sql/driver"
 	"strings"
 	"testing"
 
@@ -26,6 +27,22 @@ type Slug struct {
 
 // TokenID is a named 16-byte key type.
 type TokenID [16]byte
+
+// Value implements driver.Valuer.
+func (t TokenID) Value() (driver.Value, error) { return uuid.UUID(t).Value() }
+
+// Scan implements sql.Scanner.
+func (t *TokenID) Scan(src any) error {
+	var id uuid.UUID
+
+	if err := id.Scan(src); err != nil {
+		return err
+	}
+
+	*t = TokenID(id)
+
+	return nil
+}
 
 // Token has a named 16-byte key that nothing generates.
 type Token struct {
