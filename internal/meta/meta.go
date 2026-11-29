@@ -32,6 +32,7 @@ import (
 type Field struct {
 	Name    string       // Go path, such as "Base.ID"
 	Short   string       // Go name, such as "ID"
+	JSON    string       // JSON name a client uses, such as "id"; Short under encoding/json without a tag
 	Column  string       // database column
 	Type    reflect.Type // Go type
 	Offset  uintptr      // offset from the start of the model
@@ -1716,7 +1717,7 @@ func build(t reflect.Type) *Model {
 		Table:   &qb.TableRef{Name: TableName(t.Name())},
 		columns: map[string]*Field{},
 	}
-	m.err = walk(m, t, 0, "", "")
+	m.err = walk(m, t, 0, "", "", "")
 
 	for _, f := range m.Fields {
 		m.columns[f.Column] = f
@@ -1759,12 +1760,42 @@ func build(t reflect.Type) *Model {
 	return m
 }
 
+// jsonKey is the name encoding/json uses for sf: its json tag, or Short when
+// there is none or it is "-".
+func jsonKey(sf reflect.StructField) string {
+	if name := taggedName(sf); name != "" {
+		return name
+	}
+
+	return sf.Name
+}
+
+// jsonPath is the path a value of a tagged anonymous struct field nests its
+// own keys under: "base." for `json:"base"`, else "".
+func jsonPath(sf reflect.StructField) string {
+	if name := taggedName(sf); name != "" {
+		return name + "."
+	}
+
+	return ""
+}
+
+// taggedName is sf's json tag name, or "" when it has none or it is "-".
+func taggedName(sf reflect.StructField) string {
+	name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+	if name == "-" {
+		return ""
+	}
+
+	return name
+}
+
 // signedInt reports whether k is one of the signed integer kinds.
 func signedInt(k reflect.Kind) bool {
 	return k >= reflect.Int && k <= reflect.Int64
 }
 
-func walk(m *Model, t reflect.Type, offset uintptr, prefix, columnPrefix string) error {
+func walk(m *Model, t reflect.Type, offset uintptr, prefix, columnPrefix, jsonPrefix string) error {
 	for sf := range t.Fields() {
 		tag, tagErr := parseTag(sf.Tag.Get("ant"), sf.Name)
 		if !sf.IsExported() || tag.skip {
@@ -1783,7 +1814,14 @@ func walk(m *Model, t reflect.Type, offset uintptr, prefix, columnPrefix string)
 
 		switch {
 		case sf.Anonymous && sf.Type.Kind() == reflect.Struct && !IsValue(sf.Type):
-			if err := walk(m, sf.Type, off, name+".", columnPrefix+tag.prefix); err != nil {
+			if err := walk(
+				m,
+				sf.Type,
+				off,
+				name+".",
+				columnPrefix+tag.prefix,
+				jsonPath(sf),
+			); err != nil {
 				return err
 			}
 
@@ -1798,7 +1836,14 @@ func walk(m *Model, t reflect.Type, offset uintptr, prefix, columnPrefix string)
 				)
 			}
 
-			if err := walk(m, sf.Type, off, name+".", columnPrefix+tag.prefix); err != nil {
+			if err := walk(
+				m,
+				sf.Type,
+				off,
+				name+".",
+				columnPrefix+tag.prefix,
+				jsonPrefix,
+			); err != nil {
 				return err
 			}
 
@@ -1840,6 +1885,7 @@ func walk(m *Model, t reflect.Type, offset uintptr, prefix, columnPrefix string)
 			index:      len(m.Fields),
 			Name:       name,
 			Short:      sf.Name,
+			JSON:       jsonPrefix + jsonKey(sf),
 			Column:     columnPrefix + column,
 			Type:       sf.Type,
 			Offset:     off,

@@ -213,6 +213,7 @@ ant: func (p *Projection[R]) ToSQL() (string, []any, error)
 ant: func (p *Projection[R]) ToSQLContext(ctx context.Context) (string, []any, error)
 ant: func (q *Query[T]) After(ctx context.Context, cursor string, size int) (*CursorPage[T], error)
 ant: func (q *Query[T]) All(ctx context.Context) ([]*T, error)
+ant: func (q *Query[T]) Check(ctx context.Context) error
 ant: func (q *Query[T]) Chunk(ctx context.Context, size int, f func([]*T) error) error
 ant: func (q *Query[T]) ChunkByKey(ctx context.Context, size int, f func([]*T) error) error
 ant: func (q *Query[T]) ClearOrder() *Query[T]

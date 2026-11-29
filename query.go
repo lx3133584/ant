@@ -746,6 +746,35 @@ func (q *Query[T]) All(ctx context.Context) ([]*T, error) {
 	return q.read(ctx, q.limit, nil, nil)
 }
 
+// Check runs T's field rules against every matching row and returns the
+// *ValidationError of each one that fails, joined. It covers the rows the query
+// reads, which `Where` and `Limit` narrow, and nothing else. It writes nothing.
+// In SQL, rows are returned as they are without copying, so a check over three
+// rows changes three entities.
+func (q *Query[T]) Check(ctx context.Context) error {
+	if err := q.readyToRead(); err != nil {
+		return err
+	}
+
+	if len(q.model().Rules) == 0 {
+		return nil
+	}
+
+	var failures []error
+
+	for e, err := range q.Each(ctx) {
+		if err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+
+		if err := checkRules(q.model(), unsafe.Pointer(&e), false); err != nil {
+			failures = append(failures, err)
+		}
+	}
+
+	return errors.Join(failures...)
+}
+
 // atMost returns the smaller of limit and n, treating nil as no limit.
 func atMost(limit *int, n int) *int {
 	if limit != nil && *limit < n {

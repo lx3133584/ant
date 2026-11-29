@@ -123,28 +123,30 @@ func (n *node) hook(ctx context.Context, run func(any) error) error {
 	return nil
 }
 
-// checkRules runs the model's field rules. An insert leaves a zero default
-// field to the database, so the value the database will store is not checked in Go.
-//
-// Every failing field is reported, joined, so a form gets all its errors at
-// once. errors.As still reaches the first of them, as it did when the first
-// was the only one.
+// checkRules runs the model's field rules in a hook.
 func (n *node) checkRules(ctx context.Context) error {
 	if ctx.Value(skipHooks{}) != nil {
 		return nil
 	}
 
+	return checkRules(n.model, n.entity, n.insert)
+}
+
+// checkRules runs model's rules against entity and returns one
+// *ValidationError per failing field, joined. insert leaves a zero default
+// field to the database, so the value the database will store is not checked.
+func checkRules(model *meta.Model, entity unsafe.Pointer, insert bool) error {
 	var failures []error
 
-	for _, rule := range n.model.Rules {
-		if n.insert && rule.Field.Default && rule.Field.Value(n.entity).IsZero() {
+	for _, rule := range model.Rules {
+		if insert && rule.Field.Default && rule.Field.Value(entity).IsZero() {
 			continue
 		}
 
-		if err := rule.Check(n.entity); err != nil {
+		if err := rule.Check(entity); err != nil {
 			failures = append(failures, &ValidationError{
-				Model: n.model.Type.Name(),
-				Field: rule.Field.Short,
+				Model: model.Type.Name(),
+				Field: rule.Field.JSON,
 				Err:   err,
 			})
 		}
