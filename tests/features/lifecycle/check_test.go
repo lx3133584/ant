@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -121,5 +122,228 @@ func TestValidationErrorNamesANestedField(t *testing.T) {
 		var invalid *ant.ValidationError
 		require.ErrorAs(t, err, &invalid)
 		require.Equal(t, "profile.city", invalid.Field)
+	})
+}
+
+// NestedGeo is the untagged innermost embedding of NestedAddr; encoding/json
+// promotes Zip so it sits directly under the "addr" object.
+type NestedGeo struct {
+	Zip string `json:"zip" ant:"column=zip"`
+}
+
+// NestedAddr embeds NestedGeo without a json tag and declares its own City.
+type NestedAddr struct {
+	NestedGeo
+	City string `json:"city" ant:"column=city"`
+}
+
+// NestedDeep is the three-level shape from the #362 review: the tagged
+// anonymous NestedAddr is the JSON object "addr".
+type NestedDeep struct {
+	ID         int64 `json:"id"`
+	NestedAddr `json:"addr"`
+}
+
+func (NestedDeep) Configure(b *ant.ModelBuilder[NestedDeep]) {
+	b.Table("nested_deep")
+	b.Validate(&NestedDeeps.Zip, validate.Required[string]())
+}
+
+// NestedDeeps is NestedDeep's probe.
+var NestedDeeps = ant.Fields[NestedDeep]()
+
+// NestedDeepDB holds it.
+type NestedDeepDB struct {
+	ant.Context
+	NestedDeeps ant.Table[NestedDeep]
+}
+
+const nestedDeepDDL = `CREATE TABLE nested_deep (
+	id BIGSERIAL PRIMARY KEY,
+	zip TEXT NOT NULL,
+	city TEXT NOT NULL
+)`
+
+// A rule on a field three struct levels down is named with the full JSON path
+// encoding/json writes, including through an untagged middle embedding. The
+// old prefix replacement reported "zip" instead of "addr.zip".
+func TestValidationErrorNamesADeepNestedField(t *testing.T) {
+	fixture.RunWith(t, nestedDeepDDL, func(t *testing.T, db *NestedDeepDB) {
+		err := db.NestedDeeps.Insert(t.Context(), &NestedDeep{})
+
+		var invalid *ant.ValidationError
+		require.ErrorAs(t, err, &invalid)
+		require.Equal(t, "addr.zip", invalid.Field)
+		require.ErrorIs(t, err, validate.ErrRequired)
+	})
+}
+
+// NestedHomeStreet is the value behind NestedHome.Home, an explicit
+// ant:"embedded" named field that also carries a json tag.
+type NestedHomeStreet struct {
+	Street string `json:"street" ant:"column=street"`
+}
+
+// NestedHome promotes Home's columns into its own table (ant embedded) while
+// encoding/json nests the object under "home".
+type NestedHome struct {
+	ID   int64            `json:"id"`
+	Home NestedHomeStreet `json:"home" ant:"embedded"`
+}
+
+func (NestedHome) Configure(b *ant.ModelBuilder[NestedHome]) {
+	b.Table("nested_home")
+	b.Validate(&NestedHomes.Home.Street, validate.Required[string]())
+}
+
+// NestedHomes is NestedHome's probe.
+var NestedHomes = ant.Fields[NestedHome]()
+
+// NestedHomeDB holds it.
+type NestedHomeDB struct {
+	ant.Context
+	NestedHomes ant.Table[NestedHome]
+}
+
+const nestedHomeDDL = `CREATE TABLE nested_home (
+	id BIGSERIAL PRIMARY KEY,
+	street TEXT NOT NULL
+)`
+
+// An ant:"embedded" named struct field still nests under its json name in the
+// ValidationError path: the old code reported "street" instead of "home.street".
+func TestValidationErrorNamesAnEmbeddedJSONField(t *testing.T) {
+	fixture.RunWith(t, nestedHomeDDL, func(t *testing.T, db *NestedHomeDB) {
+		err := db.NestedHomes.Insert(t.Context(), &NestedHome{})
+
+		var invalid *ant.ValidationError
+		require.ErrorAs(t, err, &invalid)
+		require.Equal(t, "home.street", invalid.Field)
+	})
+}
+
+// CheckBook is the many side of CheckAuthor's relation.
+type CheckBook struct {
+	ID            int64
+	CheckAuthorID int64
+	Title         string `json:"title"`
+}
+
+// CheckAuthor carries a relation only to put Include on a Check query; its
+// rule names its own Name field, which includes cannot affect.
+type CheckAuthor struct {
+	ID    int64
+	Name  string `json:"name"`
+	Books []CheckBook
+}
+
+func (CheckAuthor) Configure(b *ant.ModelBuilder[CheckAuthor]) {
+	b.Table("check_authors")
+	b.Validate(&CheckAuthors.Name, validate.Required[string]())
+}
+
+// CheckAuthors is CheckAuthor's probe.
+var CheckAuthors = ant.Fields[CheckAuthor]()
+
+// CheckIncludeDB holds the author and book tables.
+type CheckIncludeDB struct {
+	ant.Context
+	CheckAuthors ant.Table[CheckAuthor]
+	CheckBooks   ant.Table[CheckBook]
+}
+
+const checkIncludeDDL = `
+CREATE TABLE check_authors (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE check_books (
+	id BIGSERIAL PRIMARY KEY,
+	check_author_id BIGINT NOT NULL REFERENCES check_authors,
+	title TEXT NOT NULL
+)`
+
+// Check reads the model's own rows even when the query carries Include: rules
+// cannot name relation fields, so the includes are dropped for the read instead
+// of failing with ErrIncludeInEach and checking nothing.
+func TestCheckWithIncludeDropsIncludesAndValidates(t *testing.T) {
+	fixture.RunWith(t, checkIncludeDDL, func(t *testing.T, db *CheckIncludeDB) {
+		ctx := t.Context()
+
+		// A row that fails the Name rule, written without hooks so it exists.
+		require.NoError(t, db.CheckAuthors.Insert(ant.WithoutHooks(ctx),
+			&CheckAuthor{Name: ""},
+		))
+
+		require.NoError(t, db.CheckBooks.Insert(ctx,
+			&CheckBook{CheckAuthorID: 1, Title: "first"},
+		))
+
+		err := db.CheckAuthors.Query().
+			Include(&CheckAuthors.Books).
+			Check(ctx)
+
+		var invalid *ant.ValidationError
+		require.ErrorAs(t, err, &invalid)
+		require.Equal(t, "name", invalid.Field)
+		require.NotErrorIs(t, err, ant.ErrIncludeInEach)
+	})
+}
+
+// CheckReadErrRow has a plain string Name; a NULL in that column cannot scan
+// into the non-pointer field, which gives a deterministic mid-stream read
+// error after the first row has already accumulated a validation failure.
+type CheckReadErrRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func (CheckReadErrRow) Configure(b *ant.ModelBuilder[CheckReadErrRow]) {
+	b.Table("check_read_err_rows")
+	b.Validate(&CheckReadErrRows.Name, validate.Required[string]())
+}
+
+// CheckReadErrRows is CheckReadErrRow's probe.
+var CheckReadErrRows = ant.Fields[CheckReadErrRow]()
+
+// CheckReadErrDB holds it.
+type CheckReadErrDB struct {
+	ant.Context
+	CheckReadErrRows ant.Table[CheckReadErrRow]
+}
+
+const checkReadErrDDL = `CREATE TABLE check_read_err_rows (
+	id BIGSERIAL PRIMARY KEY,
+	name TEXT
+)`
+
+// A read error must be returned alone: joining it with accumulated
+// ValidationErrors makes errors.As find a ValidationError and a handler would
+// answer 422 for a dropped connection. Here row 1 fails the rule and row 2 has
+// a NULL that cannot scan into the string field.
+func TestCheckReturnsReadErrorAlone(t *testing.T) {
+	fixture.RunWith(t, checkReadErrDDL, func(t *testing.T, db *CheckReadErrDB) {
+		ctx := t.Context()
+
+		_, err := db.DB().ExecContext(ctx,
+			`INSERT INTO check_read_err_rows (id, name) VALUES (1, '')`)
+		require.NoError(t, err)
+
+		_, err = db.DB().ExecContext(ctx,
+			`INSERT INTO check_read_err_rows (id, name) VALUES (2, NULL)`)
+		require.NoError(t, err)
+
+		err = db.CheckReadErrRows.Query().
+			OrderBy(&CheckReadErrRows.ID).
+			Check(ctx)
+
+		require.Error(t, err)
+
+		var invalid *ant.ValidationError
+		require.False(
+			t,
+			errors.As(err, &invalid),
+			"read error must not be joined with validation failures, got %v",
+			err,
+		)
+
+		require.ErrorContains(t, err, "converting NULL")
 	})
 }

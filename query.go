@@ -747,10 +747,16 @@ func (q *Query[T]) All(ctx context.Context) ([]*T, error) {
 }
 
 // Check runs T's field rules against every matching row and returns the
-// *ValidationError of each one that fails, joined. It covers the rows the query
-// reads, which `Where` and `Limit` narrow, and nothing else. It writes nothing.
-// In SQL, rows are returned as they are without copying, so a check over three
-// rows changes three entities.
+// *ValidationError of each one that fails, joined. It reads the rows the query
+// selects: Where and Limit narrow the set, and with neither it reads the whole
+// table. Rows are streamed as copies, so Check writes nothing and cannot change
+// the entities it reads.
+//
+// Rules name only the model's own fields, so Include and IncludeJoined add
+// nothing to a check: Check reads the base rows with those includes dropped
+// instead of refusing. A failure while reading the rows is returned alone,
+// not joined with the validation failures, so a dropped connection is not
+// mistaken for a client validation failure.
 func (q *Query[T]) Check(ctx context.Context) error {
 	if err := q.readyToRead(); err != nil {
 		return err
@@ -760,11 +766,18 @@ func (q *Query[T]) Check(ctx context.Context) error {
 		return nil
 	}
 
+	// Includes load relations after the base rows are read, and rules cannot
+	// name relation fields. Read a copy without them so Each's Include guard
+	// and a joined main statement neither abort the check nor multiply rows.
+	readQ := q.next()
+	readQ.includes = nil
+	readQ.inJoin = nil
+
 	var failures []error
 
-	for e, err := range q.Each(ctx) {
+	for e, err := range readQ.Each(ctx) {
 		if err != nil {
-			return errors.Join(append(failures, err)...)
+			return err
 		}
 
 		if err := checkRules(q.model(), unsafe.Pointer(&e), false); err != nil {

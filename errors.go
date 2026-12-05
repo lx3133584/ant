@@ -156,6 +156,11 @@ func (e *ConcurrencyError) Unwrap() error { return ErrConcurrency }
 // reaches the first, and the joined error's Unwrap() []error reaches them all.
 type ValidationError struct {
 	Model string
+	// Field names the failing field the way the client sends it: the json tag
+	// name, with the nested path through embedded structs, such as
+	// "profile.city" or "addr.zip". A field with no json tag, or with
+	// json:"-", is named by its Go field name. This changed from the Go field
+	// name alone, so Error() text changed with it.
 	Field string
 	Err   error
 }

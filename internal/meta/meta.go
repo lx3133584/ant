@@ -1820,7 +1820,7 @@ func walk(m *Model, t reflect.Type, offset uintptr, prefix, columnPrefix, jsonPr
 				off,
 				name+".",
 				columnPrefix+tag.prefix,
-				jsonPath(sf),
+				jsonPrefix+jsonPath(sf),
 			); err != nil {
 				return err
 			}
@@ -1842,7 +1842,7 @@ func walk(m *Model, t reflect.Type, offset uintptr, prefix, columnPrefix, jsonPr
 				off,
 				name+".",
 				columnPrefix+tag.prefix,
-				jsonPrefix,
+				jsonPrefix+jsonKey(sf)+".",
 			); err != nil {
 				return err
 			}
