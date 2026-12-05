@@ -55,9 +55,28 @@ func TestUUIDv7(t *testing.T) {
 	}
 }
 
+// waitForClock lets the package clock's embedded millisecond catch up with the
+// wall clock after a burst of nextTime calls advanced the packed counter past
+// the current millisecond. The layout tests assert the embedded timestamp lies
+// between two wall-clock reads, so a clock left ahead makes them fail when
+// shuffled after the concurrent burst.
+func waitForClock(t *testing.T) {
+	t.Helper()
+
+	timeMu.Lock()
+	ahead := lastTime >> 12
+	timeMu.Unlock()
+
+	for time.Now().UnixMilli() <= ahead {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // A plain array is a 16-byte type too, and the text form is the same value: its
 // timestamp is the one UUIDv7 writes.
 func TestUUIDv7AndUUIDShareALayout(t *testing.T) {
+	waitForClock(t)
+
 	before := time.Now().UnixMilli()
 	binary := UUIDv7[[16]byte]()
 	text := UUID()
@@ -134,6 +153,11 @@ func TestNextTimeConcurrent(t *testing.T) {
 
 		seen[value] = true
 	}
+
+	// The burst can leave lastTime a few milliseconds ahead of the wall
+	// clock; wait for it to catch up so a layout test shuffled after this
+	// one does not read the advanced timestamp outside its wall window.
+	waitForClock(t)
 }
 
 func TestSnowflake(t *testing.T) {
