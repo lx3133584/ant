@@ -2,7 +2,10 @@ package ant
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"net"
 
 	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/internal/exec"
@@ -76,8 +79,11 @@ const (
 	// KindRetry is a deadlock, a serialization failure, or a lock timeout, which
 	// would likely work if run again. Nothing was committed.
 	KindRetry
-	// KindUnavailable is the database and not the request: a lost connection,
-	// or a full set of connections.
+	// KindUnavailable is the database and not the request: the server's own
+	// deadline, SQLSTATE classes 08/53/57 (connection, resources, operator
+	// intervention) and 53300/25006, or a connection failure that carries no
+	// SQLSTATE (driver.ErrBadConn, sql.ErrConnDone, a net.Error such as a
+	// refused or dropped dial). A handler answers 503 and may retry.
 	KindUnavailable
 	// KindCanceled is a request the client stopped waiting for.
 	KindCanceled
@@ -92,6 +98,10 @@ const (
 // that is not there, the caller resolves it by changing the request. A
 // deadline is the server's own limit (a timeout or context deadline), so it is
 // KindUnavailable; KindCanceled is only a client that stopped waiting.
+//
+// A connection failure without a SQLSTATE (a refused or dropped connection,
+// the database/sql bad-conn sentinels) is matched by type before the final
+// internal fallback, so an outage is a 503 rather than a logged 500.
 func KindOf(err error) ErrorKind {
 	if err == nil {
 		return KindInternal
@@ -125,6 +135,18 @@ func KindOf(err error) ErrorKind {
 	var invalid *ValidationError
 	if errors.As(err, &invalid) {
 		return KindInvalid
+	}
+
+	// Connection failures that reach here carry no SQLSTATE. Match the
+	// concrete connection shapes by type (structure, not error text); wrapped
+	// errors are unwrapped by errors.Is/As.
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) {
+		return KindUnavailable
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return KindUnavailable
 	}
 
 	return KindInternal

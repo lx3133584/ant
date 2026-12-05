@@ -2,8 +2,12 @@ package ant_test
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -96,6 +100,25 @@ func TestKindOfSQLState(t *testing.T) {
 
 		require.Equal(t, test.want, ant.KindOf(fakeState{test.state}), test.state)
 		require.Equal(t, test.want, ant.KindOf(wrapped), test.state)
+	}
+}
+
+// Connection failures that carry no SQLSTATE (a refused dial or a dropped
+// connection, plus the database/sql bad-conn sentinels) are the database being
+// unavailable, so a handler answers 503 instead of logging a 500 bug. Matching
+// is by error type so wrapped driver and net errors count.
+func TestKindOfConnectionErrors(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+
+	for _, err := range []error{
+		driver.ErrBadConn,
+		sql.ErrConnDone,
+		refused,
+		fmt.Errorf("query: %w", driver.ErrBadConn),
+		fmt.Errorf("conn done: %w", sql.ErrConnDone),
+		fmt.Errorf("dial: %w", refused),
+	} {
+		require.Equal(t, ant.KindUnavailable, ant.KindOf(err), err.Error())
 	}
 }
 
