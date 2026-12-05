@@ -48,7 +48,9 @@ func TestErrorKindOf(t *testing.T) {
 			db.Users.Insert(ctx, &User{Name: "x", Email: bob.Email}),
 		))
 
-		require.Equal(t, ant.KindInvalid, ant.KindOf(
+		// Every foreign key violation is a conflict, including a write that
+		// names a parent row that does not exist.
+		require.Equal(t, ant.KindConflict, ant.KindOf(
 			db.Posts.Insert(ctx, &fixture.Post{UserID: -1, Title: "x"}),
 		))
 		// A foreign key failure on a delete, through a table that holds on to

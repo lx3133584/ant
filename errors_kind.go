@@ -3,7 +3,6 @@ package ant
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/internal/exec"
@@ -62,7 +61,7 @@ func IsRetryable(err error) bool {
 type ErrorKind int
 
 const (
-	// KindInternal is a bug, or an error Dial does not place yet: answer 500
+	// KindInternal is a bug, or an error KindOf does not place yet: answer 500
 	// and log it. Everything not listed in KindOf lands here, so a new error
 	// is a loud 500 until it is placed, not a quiet 400.
 	KindInternal ErrorKind = iota
@@ -88,20 +87,26 @@ const (
 // one, and the sentinels ant returns itself. nil is KindInternal: there is no
 // error to act on.
 //
-// Only a delete's foreign key failure is a conflict: the row is still referred
-// to. One without a statement is a conflict too, since it cannot be told from
-// that. Every other one, a write's, names a row that is not there.
+// Every foreign key violation (23503) is a conflict: whether the statement is
+// a delete that removes a row still referred to or a write that names a row
+// that is not there, the caller resolves it by changing the request. A
+// deadline is the server's own limit (a timeout or context deadline), so it is
+// KindUnavailable; KindCanceled is only a client that stopped waiting.
 func KindOf(err error) ErrorKind {
 	if err == nil {
 		return KindInternal
 	}
 
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) {
 		return KindCanceled
 	}
 
+	if errors.Is(err, context.DeadlineExceeded) {
+		return KindUnavailable
+	}
+
 	if state := SQLState(err); state != "" {
-		return kindOfState(state, FailedSQL(err))
+		return kindOfState(state)
 	}
 
 	// errors.Is and errors.As, so a wrapped sentinel counts.
@@ -126,30 +131,32 @@ func KindOf(err error) ErrorKind {
 }
 
 // kindOfState maps a SQLSTATE code to its kind.
-func kindOfState(state, statement string) ErrorKind {
+func kindOfState(state string) ErrorKind {
 	switch {
-	case state == "23505":
-		return KindConflict
-	case state == "23503" && statement == "":
+	case state == "23505", state == "23503":
 		return KindConflict
 	case state == "23502", state == "23514":
 		return KindInvalid
-	case state == "23503":
-		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "DELETE") {
-			return KindConflict
-		}
-
-		return KindInvalid
 	case state == "40001", state == "40P01", state == "55P03":
 		return KindRetry
-	case state == "53300":
+	case state == "53300", state == "25006":
 		return KindUnavailable
+	}
+
+	// A third-party dialect may fill StateOf with a short or non-standard
+	// code; only a code of at least two characters has a class prefix.
+	if len(state) < 2 {
+		return KindInternal
 	}
 
 	switch state[:2] {
 	case "22":
 		return KindInvalid
-	case "08":
+	case "08", "53", "57":
+		// Class 08 is a connection failure; 53 is insufficient resources
+		// (memory or connections); 57 is operator intervention (statement
+		// timeout, shutdown, cannot connect). These are the database's state
+		// rather than the request's, and may clear on retry or with time.
 		return KindUnavailable
 	}
 

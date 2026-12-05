@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/skudra-go/ant"
+	"github.com/skudra-go/ant/internal/exec"
 )
 
 // KindOf places every sentinel ant returns, and leaves the rest internal.
@@ -42,8 +43,10 @@ func TestKindOfTheRestInternal(t *testing.T) {
 	require.Equal(t, ant.KindInternal, ant.KindOf(errors.New("boom")))
 }
 
-// KindOf sends a canceled request to KindCanceled.
-func TestKindOfCanceled(t *testing.T) {
+// KindOf sends a canceled request to KindCanceled. A deadline is the
+// server's own limit (a timeout or a context deadline), not a client that
+// stopped waiting, so it is KindUnavailable.
+func TestKindOfCanceledAndDeadline(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -52,7 +55,7 @@ func TestKindOfCanceled(t *testing.T) {
 	deadline, stop := context.WithTimeout(t.Context(), 0)
 	defer stop()
 
-	require.Equal(t, ant.KindCanceled, ant.KindOf(deadline.Err()))
+	require.Equal(t, ant.KindUnavailable, ant.KindOf(deadline.Err()))
 }
 
 // fakeState is a driver error carrying a SQLSTATE code.
@@ -76,9 +79,18 @@ func TestKindOfSQLState(t *testing.T) {
 		{"40001", ant.KindRetry},
 		{"40P01", ant.KindRetry},
 		{"53300", ant.KindUnavailable},
+		{"25006", ant.KindUnavailable},
+		{"53100", ant.KindUnavailable},
+		{"53200", ant.KindUnavailable},
+		{"57000", ant.KindUnavailable},
+		{"57014", ant.KindUnavailable},
+		{"57P01", ant.KindUnavailable},
+		{"57P03", ant.KindUnavailable},
 		{"55P03", ant.KindRetry},
 		{"08006", ant.KindUnavailable},
 		{"42P01", ant.KindInternal},
+		{"X", ant.KindInternal},
+		{"2", ant.KindInternal},
 	} {
 		wrapped := fmt.Errorf("run: %w", fakeState{test.state})
 
@@ -87,9 +99,24 @@ func TestKindOfSQLState(t *testing.T) {
 	}
 }
 
-// A foreign key failure is the request's fault twice over: a write names a row
-// that is not there, and a delete removes a row still referred to. Without a
-// statement it cannot be told which, so it is a conflict.
+// Every 23503 is a conflict, including a bare driver code with no statement.
 func TestKindOfForeignKeyWithoutStatement(t *testing.T) {
 	require.Equal(t, ant.KindConflict, ant.KindOf(fakeState{"23503"}))
+}
+
+// Every 23503 is a conflict, whatever the statement text says. The old
+// HasPrefix("DELETE") guess missed a CTE delete, a leading comment and an
+// UPDATE that changes a referenced key, classifying them as KindInvalid.
+func TestKindOfForeignKeyAnyStatementIsConflict(t *testing.T) {
+	statements := []string{
+		`WITH gone AS (DELETE FROM users WHERE id = 1) SELECT * FROM gone`,
+		`/* hint */ DELETE FROM users WHERE id = 1`,
+		`UPDATE orders SET user_id = 2 WHERE id = 3`,
+	}
+
+	for _, statement := range statements {
+		err := &exec.Error{SQL: statement, Err: fakeState{"23503"}}
+
+		require.Equal(t, ant.KindConflict, ant.KindOf(err), statement)
+	}
 }
