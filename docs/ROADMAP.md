@@ -84,6 +84,7 @@ The work keeps to these. A change that breaks one needs a decision.
   - Skipped: Triggers go in `migrations/code`, where they are plain SQL that the runner reapplies when the file changes. Declaring one in Go would only wrap the same SQL in a string, and `drift` could not compare it. `examples/ledger` in ant-examples does this.
 - [x] Mixins through embedded configuration: `ConfigureMixin(m *ant.Mixin)`
 - [x] Field validators: `b.Validate(&Users.Age, fn)`
+- [x] A failed rule names the field the client sent, by its JSON path including nested embedded paths, and `q.Check` runs the rules over stored rows: `ValidationError.Field`
 - [x] Built-in validators: package `validate`
 - [x] Immutable fields: `ant:"immutable"`
 - [x] Sensitive fields hidden from logs: `.Sensitive()`

@@ -79,6 +79,8 @@ func TestDrift(t *testing.T) {
 			p.sql("ALTER TABLE items ADD COLUMN hotfix text")
 			out, err := run[ItemDB](p, "drift")
 			require.ErrorIs(t, err, migrate.ErrDrift)
+			require.ErrorContains(t, err, "ant: database differs from the snapshot: 1 difference")
+			require.NotContains(t, err.Error(), "from the migrations")
 			require.Contains(t, out, "drop column items.hotfix")
 			p.sql("ALTER TABLE items DROP COLUMN hotfix")
 		})

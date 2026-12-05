@@ -1509,16 +1509,23 @@ func zeroKey(model *meta.Model, entity unsafe.Pointer) error {
 		return nil
 	}
 
+	generator := "ant.GenerateKey"
+
+	switch {
+	case f.Type.Kind() == reflect.Array && f.Type.Len() == 16 && f.Type.Elem() == reflect.TypeFor[byte]():
+		generator = fmt.Sprintf("ant.GenerateKey(b, &<probe>.%s, ids.UUIDv7[%s])", f.Name, f.Type)
+	case f.Type == reflect.TypeFor[string]():
+		generator = fmt.Sprintf("ant.GenerateKey(b, &<probe>.%s, ids.UUID)", f.Name)
+	}
+
 	return fmt.Errorf(
-		"%w: %s.%s is the zero %s, and nothing generates it: set it before the insert, "+
-			"generate it with ant.GenerateKey in Configure (for a uuid.UUID, "+
-			"ant.GenerateKey(b, &<probe>.%s, uuid.New)), or give the column a default, "+
-			"such as ant:\"default=gen_random_uuid()\" on PostgreSQL",
+		"%w: %s.%s is the zero %s: set it before the insert, generate it with %s in Configure, "+
+			"or give the column a default, such as ant:\"default=gen_random_uuid()\" on PostgreSQL",
 		ErrZeroKey,
 		model.Type.Name(),
 		f.Name,
 		f.Type,
-		f.Name,
+		generator,
 	)
 }
 

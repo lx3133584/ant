@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"regexp"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 )
@@ -14,15 +15,18 @@ func TestUUID(t *testing.T) {
 		`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`,
 	)
 
-	first := UUID()
-	if !shape.MatchString(first) {
-		t.Fatalf("bad UUID %s", first)
+	previous := UUID()
+	if !shape.MatchString(previous) {
+		t.Fatalf("bad UUID %s", previous)
 	}
 
-	time.Sleep(2 * time.Millisecond)
+	for i := 1; i <= 1000; i++ {
+		next := UUID()
+		if next <= previous {
+			t.Fatalf("UUID %d, %s, does not sort after %s", i, next, previous)
+		}
 
-	if later := UUID(); later <= first {
-		t.Fatalf("%s does not sort after %s", later, first)
+		previous = next
 	}
 }
 
@@ -30,7 +34,9 @@ func TestUUID(t *testing.T) {
 type key [16]byte
 
 func TestUUIDv7(t *testing.T) {
-	for range 1000 {
+	var previous key
+
+	for i := 0; i < 1000; i++ {
 		id := UUIDv7[key]()
 
 		if version := id[6] >> 4; version != 7 {
@@ -40,24 +46,37 @@ func TestUUIDv7(t *testing.T) {
 		if variant := id[8] >> 6; variant != 0b10 {
 			t.Fatalf("%x has variant bits %02b, want 10", id, variant)
 		}
+
+		if i > 0 && bytes.Compare(id[:], previous[:]) <= 0 {
+			t.Fatalf("UUID %d, %x, does not sort after %x", i, id, previous)
+		}
+
+		previous = id
 	}
+}
 
-	first := UUIDv7[key]()
+// waitForClock lets the package clock's embedded millisecond catch up with the
+// wall clock after a burst of nextTime calls advanced the packed counter past
+// the current millisecond. The layout tests assert the embedded timestamp lies
+// between two wall-clock reads, so a clock left ahead makes them fail when
+// shuffled after the concurrent burst.
+func waitForClock(t *testing.T) {
+	t.Helper()
 
-	time.Sleep(2 * time.Millisecond)
+	timeMu.Lock()
+	ahead := lastTime >> 12
+	timeMu.Unlock()
 
-	if later := UUIDv7[key](); bytes.Compare(later[:], first[:]) <= 0 {
-		t.Fatalf("%x does not sort after %x", later, first)
-	}
-
-	if a, b := UUIDv7[key](), UUIDv7[key](); a == b {
-		t.Fatalf("%x came out twice", a)
+	for time.Now().UnixMilli() <= ahead {
+		time.Sleep(time.Millisecond)
 	}
 }
 
 // A plain array is a 16-byte type too, and the text form is the same value: its
 // timestamp is the one UUIDv7 writes.
 func TestUUIDv7AndUUIDShareALayout(t *testing.T) {
+	waitForClock(t)
+
 	before := time.Now().UnixMilli()
 	binary := UUIDv7[[16]byte]()
 	text := UUID()
@@ -88,16 +107,57 @@ func TestUUIDv7AndUUIDShareALayout(t *testing.T) {
 }
 
 func TestULID(t *testing.T) {
-	first := ULID()
-	if len(first) != 26 {
-		t.Fatalf("bad ULID %s", first)
+	previous := ULID()
+	if len(previous) != 26 {
+		t.Fatalf("bad ULID %s", previous)
 	}
 
-	time.Sleep(2 * time.Millisecond)
+	for i := 1; i <= 1000; i++ {
+		next := ULID()
+		if next <= previous {
+			t.Fatalf("ULID %d, %s, does not sort after %s", i, next, previous)
+		}
 
-	if later := ULID(); later <= first {
-		t.Fatalf("%s does not sort after %s", later, first)
+		previous = next
 	}
+}
+
+func TestNextTimeConcurrent(t *testing.T) {
+	const (
+		workers   = 8
+		perWorker = 1000
+	)
+
+	times := make(chan int64, workers*perWorker)
+
+	var wg sync.WaitGroup
+
+	for range workers {
+		wg.Go(func() {
+			for range perWorker {
+				ms, sequence := nextTime()
+				times <- ms<<12 | sequence
+			}
+		})
+	}
+
+	wg.Wait()
+	close(times)
+
+	seen := map[int64]bool{}
+
+	for value := range times {
+		if seen[value] {
+			t.Fatalf("time and sequence %d came out twice", value)
+		}
+
+		seen[value] = true
+	}
+
+	// The burst can leave lastTime a few milliseconds ahead of the wall
+	// clock; wait for it to catch up so a layout test shuffled after this
+	// one does not read the advanced timestamp outside its wall window.
+	waitForClock(t)
 }
 
 func TestSnowflake(t *testing.T) {

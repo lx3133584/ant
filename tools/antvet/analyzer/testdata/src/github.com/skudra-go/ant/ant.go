@@ -3,6 +3,7 @@ package ant
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -29,6 +30,14 @@ func InSub[V any](field *V, sub Sub[V]) Cond { return Cond{} }
 type Expr[V any] struct{}
 
 func Col[V any](field *V) Expr[V] { return Expr[V]{} }
+
+// Scalar expression functions take their first argument as a field pointer.
+func Lower[V any](field *V) Expr[V]                       { return Expr[V]{} }
+func Coalesce[V any](field *V, fallback V) Expr[V]        { return Expr[V]{} }
+func CountDistinct[V any](field *V) Expr[int64]           { return Expr[int64]{} }
+func DatePart[V any](field *V, part string) Expr[float64] { return Expr[float64]{} }
+func Lag[V any](field *V) Expr[sql.Null[V]]               { return Expr[sql.Null[V]]{} }
+func Lead[V any](field *V) Expr[sql.Null[V]]              { return Expr[sql.Null[V]]{} }
 
 type Assignment struct{}
 

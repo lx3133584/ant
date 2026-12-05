@@ -275,6 +275,15 @@ func TestMissingFolder(t *testing.T) {
 		_, err = run[V1DB](p, "drift")
 		require.ErrorIs(t, err, migrate.ErrDrift, "the models have a table the database lacks")
 
+		require.ErrorContains(
+			t,
+			err,
+			"ant: database differs from the models:",
+			"no migrations exist yet, so the error names the models",
+		)
+
+		require.NotContains(t, err.Error(), "from the migrations")
+
 		must[V1DB](p, "diff", "start")
 		require.True(t, p.exists("versions/0001_start.up.sql"))
 		require.Contains(t, must[V1DB](p, "up"), "Applied 0001_start")
