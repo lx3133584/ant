@@ -39,7 +39,11 @@ func TestTablesCoverAPI(t *testing.T) {
 
 		sig := parseSignature(strings.TrimPrefix(line, "ant: "))
 
-		if sig.name == "" || !takesPointer(sig.kinds) || inTable(sig) || unjudged[sig.name] {
+		// unjudged classifies package-level functions only; a method that
+		// happens to share a name must still pass through the table check.
+		unjudgedHere := sig.receiver == "" && unjudged[sig.name]
+
+		if sig.name == "" || !takesPointer(sig) || inTable(sig) || unjudgedHere {
 			continue
 		}
 
@@ -47,10 +51,17 @@ func TestTablesCoverAPI(t *testing.T) {
 			continue
 		}
 
+		funcLabel := sig.name
+
+		if sig.receiver != "" {
+			funcLabel = sig.receiver + " " + sig.name
+		}
+
 		t.Errorf(
-			"func %s%s takes a field or relation pointer but is in no table",
-			sig.receiver+" ",
-			sig.name,
+			"func %s takes a field or relation pointer but is in no table; "+
+				"add it to fieldFuncs/fieldMethods in tools/antvet/analyzer/analyzer.go, "+
+				"or to unjudged in api_test.go with the reason",
+			funcLabel,
 		)
 	}
 
@@ -101,6 +112,9 @@ func judged(receiver string) bool {
 type signature struct {
 	name     string
 	receiver string
+	// typeParams are the type parameters the function itself declares in
+	// the bracket after its name, in declaration order.
+	typeParams []string
 	// kinds are the parameter types; variadic ones keep their "..." so they
 	// can be told from a slice parameter.
 	kinds []string
@@ -129,9 +143,17 @@ func parseSignature(line string) signature {
 		return signature{}
 	}
 
-	name := rest[:open]
-	if cut := strings.IndexByte(name, '['); cut >= 0 {
-		name = name[:cut]
+	nameRaw := rest[:open]
+	name := nameRaw
+
+	var typeParams []string
+
+	if cut := strings.IndexByte(nameRaw, '['); cut >= 0 {
+		name = nameRaw[:cut]
+
+		if closeAt := matchingBracket(nameRaw, cut, '[', ']'); closeAt > cut {
+			typeParams = typeParameterNames(nameRaw[cut+1 : closeAt])
+		}
 	}
 
 	closeAt := closingParen(rest, open)
@@ -142,10 +164,114 @@ func parseSignature(line string) signature {
 	recv = strings.TrimSpace(recv)
 
 	return signature{
-		name:     name,
-		receiver: typeOf(recv),
-		kinds:    parameterTypes(rest[open+1 : closeAt]),
+		name:       name,
+		receiver:   typeOf(recv),
+		typeParams: typeParams,
+		kinds:      parameterTypes(rest[open+1 : closeAt]),
 	}
+}
+
+// matchingBracket returns the index of the bracket that closes the one at
+// open, counting nested brackets of the same pair.
+func matchingBracket(line string, open int, openCh, closeCh byte) int {
+	depth := 0
+
+	for i := open; i < len(line); i++ {
+		switch line[i] {
+		case openCh:
+			depth++
+		case closeCh:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+
+	return -1
+}
+
+// typeParameterNames reads the declared names from a type-parameter list such
+// as "J any" or "R, A, C any": the first identifier of each comma-separated
+// declaration. The same extraction reads type arguments ("A, B") in a
+// receiver expression.
+func typeParameterNames(list string) []string {
+	var names []string
+
+	for _, part := range splitTopLevel(list, ',') {
+		if name := leadingIdent(strings.TrimSpace(part)); name != "" {
+			names = append(names, name)
+		}
+	}
+
+	return names
+}
+
+// splitTopLevel splits s on sep outside parentheses, brackets and braces.
+func splitTopLevel(s string, sep byte) []string {
+	var parts []string
+
+	start, depth := 0, 0
+
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case sep:
+			if depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+
+	return append(parts, s[start:])
+}
+
+// leadingIdent returns the leading Go identifier of s, or "" when it does not
+// start with one.
+func leadingIdent(s string) string {
+	i := 0
+
+	for i < len(s) && isIdentByte(s[i]) {
+		i++
+	}
+
+	return s[:i]
+}
+
+func isIdentByte(b byte) bool {
+	return b == '_' ||
+		(b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9')
+}
+
+// receiverTypeParams returns the type parameter names spelled in the receiver
+// type, such as A and B in "*Join2[A, B]".
+func receiverTypeParams(receiver string) map[string]bool {
+	names := map[string]bool{}
+
+	for i := 0; i < len(receiver); i++ {
+		if receiver[i] != '[' {
+			continue
+		}
+
+		closeAt := matchingBracket(receiver, i, '[', ']')
+		if closeAt < 0 {
+			break
+		}
+
+		for _, name := range typeParameterNames(receiver[i+1 : closeAt]) {
+			names[name] = true
+		}
+
+		i = closeAt
+	}
+
+	return names
 }
 
 // closingParen returns the index of the parenthesis that closes the one at
@@ -205,24 +331,27 @@ func typeOf(param string) string {
 	return param
 }
 
-// fieldKinds lists the parameter types that hold a field pointer and
-// relationKinds those that hold a relation pointer, as ant's signatures spell
-// them.
-var (
-	fieldKinds    = map[string]bool{"*V": true, "...*V": true}
-	relationKinds = map[string]bool{
-		"*[]R": true,
-		"*[]T": true,
-		"**R":  true,
-		"**T":  true,
-		"**C":  true,
-	}
-)
+// takesPointer reports whether any parameter is a field or relation pointer
+// whose target is one of the function's own type parameters. Matching is
+// structural rather than by a fixed list of spellings: JoinMany[J],
+// JoinMany[C] and JoinMany[D] must be recognized exactly like the *[]R and
+// *[]T spellings the first version of this guard was written for. Type
+// parameters the receiver declares (T in (*Table[T]).Insert) are excluded, so
+// its entities ...*T parameter is not mistaken for a field pointer. The same
+// exclusion keeps (*Query[T]).Recursive's *[]T and RecursiveOne's **T out of
+// this text net by the literal rule; those two stay in fieldMethods and their
+// behavior is pinned by the // want lines in testdata/src/example/scope.go.
+func takesPointer(sig signature) bool {
+	own := map[string]bool{}
 
-// takesPointer reports whether any of kinds is one of the two above.
-func takesPointer(kinds []string) bool {
-	for _, kind := range kinds {
-		if fieldKinds[kind] || relationKinds[kind] {
+	for _, name := range sig.typeParams {
+		own[name] = true
+	}
+
+	receiver := receiverTypeParams(sig.receiver)
+
+	for _, kind := range sig.kinds {
+		if pointerTargetsOwnType(kind, own, receiver) {
 			return true
 		}
 	}
@@ -230,13 +359,61 @@ func takesPointer(kinds []string) bool {
 	return false
 }
 
-// unjudged lists the functions that take a field pointer with no table judging
-// it.
+// pointerTargetsOwnType recognizes the four pointer shapes ant's API spells
+// with a function-declared type parameter X: *X and ...*X are field pointers,
+// while **X and *[]X are relation pointers.
+func pointerTargetsOwnType(kind string, own, receiver map[string]bool) bool {
+	k := strings.TrimSpace(kind)
+	if strings.HasPrefix(k, "...") {
+		k = strings.TrimSpace(k[3:])
+	}
+
+	var target string
+
+	switch {
+	case strings.HasPrefix(k, "**"):
+		target = k[2:]
+	case strings.HasPrefix(k, "*[]"):
+		target = k[3:]
+	case strings.HasPrefix(k, "*"):
+		target = k[1:]
+	default:
+		return false
+	}
+
+	target = strings.TrimSpace(target)
+
+	// A compound target such as Field[V] is not a bare type parameter of
+	// this signature.
+	if leadingIdent(target) != target {
+		return false
+	}
+
+	return own[target] && !receiver[target]
+}
+
+// unjudged lists package-level functions that take a pointer the structural
+// matcher sees but no field/relation table judges. Each entry is a deliberate
+// classification so a newly added pointer-taking API still has to be seen. The
+// guard applies this map to receiver-less signatures only; a method sharing a
+// name is judged through fieldMethods instead.
 var unjudged = map[string]bool{
-	"Coalesce":      true, // the value above the pointer is constant
-	"CountDistinct": true,
-	"DatePart":      true,
-	"Lag":           true,
-	"Lead":          true,
-	"GenerateKey":   true, // only read at run time, from a copy of the field too
+	"GenerateKey": true, // only read at run time, from a copy of the field too
+
+	// Unit-of-work and session functions take an entity model (*T) or a DB
+	// handle (*DB), never a field pointer; the matcher counts *T/*DB because
+	// T/DB are the function's own type parameters.
+	"Add":          true, // entity *T
+	"Attach":       true, // entity *T
+	"Clone":        true, // entity *T copied
+	"Detach":       true, // entity *T
+	"Entry":        true, // entity *T
+	"MarkModified": true, // entity *T
+	"Remove":       true, // entity *T
+	"TrackGraph":   true, // root entity *T
+	"Begin":        true, // DB handle *DB
+	"DryRun":       true, // DB handle *DB
+	"Session":      true, // DB handle *DB
+	"UseConn":      true, // DB handle *DB and a concrete *sql.Conn
+	"UseTx":        true, // DB handle *DB and a concrete *sql.Tx
 }
