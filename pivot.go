@@ -68,13 +68,29 @@ func pivotJoinModel(s *state, p *meta.Pivot) (*meta.Model, error) {
 		return nil, err
 	}
 
+	var readOnlyMatch *meta.Model
+
 	for _, m := range list {
-		if m.Table.Name == p.Table.Name {
+		if m.Table.Name != p.Table.Name {
+			continue
+		}
+
+		if m.Column(p.Local) == nil || m.Column(p.Foreign) == nil {
+			continue
+		}
+
+		// The writable join model is the table itself; a read-only view or
+		// another model sharing the name must not supply the insert columns.
+		if !m.ReadOnly {
 			return m, nil
+		}
+
+		if readOnlyMatch == nil {
+			readOnlyMatch = m
 		}
 	}
 
-	return nil, nil
+	return readOnlyMatch, nil
 }
 
 // savedKey returns a key, or false for an entity not saved yet.
