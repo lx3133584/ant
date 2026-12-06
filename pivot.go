@@ -59,6 +59,24 @@ func pivotKeys[T, R any](
 	return s, r.Pivot, local, foreign, nil
 }
 
+// pivotJoinModel resolves the registered model that owns the pivot table when
+// the join table is a model of its own (#296). It returns nil for the
+// model-less pivot table ant creates from the relation's two key columns.
+func pivotJoinModel(s *state, p *meta.Pivot) (*meta.Model, error) {
+	list, err := models(s.self)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, m := range list {
+		if m.Table.Name == p.Table.Name {
+			return m, nil
+		}
+	}
+
+	return nil, nil
+}
+
 // savedKey returns a key, or false for an entity not saved yet.
 func savedKey(f *meta.Field, entity unsafe.Pointer) (any, bool) {
 	if f.Generated && f.Value(entity).IsZero() {
@@ -76,7 +94,17 @@ func Link[T, R any](ctx context.Context, h Handle, owner *T, rel *[]R, targets .
 		return err
 	}
 
-	_, err = s.run(ctx, pivotInsert(s.dialect, pivot, local, foreign))
+	jm, err := pivotJoinModel(s, pivot)
+	if err != nil {
+		return err
+	}
+
+	stmt, err := pivotInsert(s.dialect, pivot, jm, s.settings.timestamp(), local, foreign)
+	if err != nil {
+		return err
+	}
+
+	_, err = s.run(ctx, stmt)
 
 	return err
 }
@@ -120,7 +148,17 @@ func SyncLinks[T, R any](ctx context.Context, h Handle, owner *T, rel *[]R, targ
 			return nil
 		}
 
-		_, err := s.runOn(ctx, to, pivotInsert(s.dialect, pivot, local, foreign))
+		jm, err := pivotJoinModel(s, pivot)
+		if err != nil {
+			return err
+		}
+
+		stmt, err := pivotInsert(s.dialect, pivot, jm, s.settings.timestamp(), local, foreign)
+		if err != nil {
+			return err
+		}
+
+		_, err = s.runOn(ctx, to, stmt)
 
 		return err
 	})
@@ -165,7 +203,17 @@ func Toggle[T, R any](ctx context.Context, h Handle, owner *T, rel *[]R, targets
 			return nil
 		}
 
-		_, err = s.runOn(ctx, to, pivotInsert(s.dialect, pivot, local, added))
+		jm, err := pivotJoinModel(s, pivot)
+		if err != nil {
+			return err
+		}
+
+		stmt, err := pivotInsert(s.dialect, pivot, jm, s.settings.timestamp(), local, added)
+		if err != nil {
+			return err
+		}
+
+		_, err = s.runOn(ctx, to, stmt)
 
 		return err
 	})
