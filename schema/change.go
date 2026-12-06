@@ -93,11 +93,15 @@ func (c MoveTable) name() string {
 // NOT NULL column. References is the table a foreign key the plan adds on a NOT
 // NULL column points at: no literal names one of its rows, so the column is
 // added NULL and made NOT NULL after, for the rows to be filled in between.
+// DeferNotNull is the same shape for a unique NOT NULL column: the zero value
+// would give every existing row the same duplicate, so the column is added
+// NULL and SET NOT NULL is emitted after the caller fills distinct values.
 type AddColumn struct {
-	Table      Ref
-	Column     *Column
-	Backfill   string
-	References *Ref
+	Table        Ref
+	Column       *Column
+	Backfill     string
+	References   *Ref
+	DeferNotNull bool
 }
 
 // String implements Change.
@@ -117,6 +121,16 @@ func (c AddColumn) Warning() string {
 			c.Table,
 			c.Column.Name,
 			c.References,
+			c.Column.Name,
+		)
+	case c.DeferNotNull:
+		return fmt.Sprintf(
+			"existing rows of %s need distinct values for the unique column %s, which a zero DEFAULT would duplicate. "+
+				"The column is added NULL and made NOT NULL below; fill it first with a distinct value per row, as "+
+				"UPDATE %s SET %s = ...; or the file fails on a table with rows.",
+			c.Table,
+			c.Column.Name,
+			c.Table,
 			c.Column.Name,
 		)
 	case c.Backfill == "":

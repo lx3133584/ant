@@ -6,7 +6,7 @@ status: amended
 tags: [not-null, add-column, default, zero-value, gen_random_uuid, now, warning]
 issues: []
 related: [51]
-changed_by: [131]
+changed_by: [131, 183]
 code: [schema/diff.go, dialect/postgres/ddl.go]
 tests: [schema/diff_test.go, schema/probes_test.go]
 ---
@@ -16,6 +16,8 @@ tests: [schema/diff_test.go, schema/probes_test.go]
 **In short:** Diff adds a new NOT NULL column with its Go zero value as default then drops the default, using now() for timestamptz and gen_random_uuid() for uuid, warning when no sensible value exists.
 
 > **Amended.** Decision 131: a new NOT NULL column with a foreign key is not filled with its zero value, which no row's key is; it is added NULL and made NOT NULL after, for its rows to be filled in between.
+>
+> **Amended.** Decision 183: a new single-column `UNIQUE` `NOT NULL` column is likewise not filled with the zero value, which would give every existing row the same duplicate; it uses the same add-NULL-then-SET NOT NULL shape, with the unique constraint added after the fill step. Composite unique keys keep the zero fill.
 
 ## Decision
 

@@ -594,9 +594,10 @@ func (d impl) Statements(change schema.Change) ([]string, error) {
 
 		return out, nil
 	case schema.AddColumn:
-		if c.References != nil {
+		if c.References != nil || c.DeferNotNull {
 			// Added NULL, for the rows to be filled, then made NOT NULL: see
-			// the change.
+			// the change's warning (a foreign key, or a unique column whose
+			// zero default would duplicate every existing row).
 			open := *c.Column
 			open.Nullable = true
 

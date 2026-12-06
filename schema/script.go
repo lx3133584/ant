@@ -34,6 +34,18 @@ func Backfill(d Dialect, p *Plan) {
 			continue
 		}
 
+		// A single-column unique NOT NULL column filled with the zero value
+		// gives every existing row the same value, so the unique constraint
+		// fails on the duplicate the DEFAULT itself wrote (#304). Use the same
+		// add-NULL-then-SET-NOT-NULL shape as a foreign key and let the file
+		// fill distinct values in between.
+		if uniqueSingleColumn(p, add) {
+			add.DeferNotNull = true
+			p.Changes[i] = add
+
+			continue
+		}
+
 		add.Backfill = d.Zero(add.Column.Type)
 
 		values := p.values[add.Column.Type]
@@ -60,6 +72,29 @@ func referenced(p *Plan, add AddColumn) (Ref, bool) {
 	}
 
 	return Ref{}, false
+}
+
+// uniqueSingleColumn reports whether add's column is the only column of a
+// unique constraint or unique index the plan adds. A composite unique key can
+// still distinguish rows through its other columns after a zero fill, so only
+// the single-column case needs the deferred fill shape (#304).
+func uniqueSingleColumn(p *Plan, add AddColumn) bool {
+	for _, c := range p.Changes {
+		switch k := c.(type) {
+		case AddUnique:
+			if k.Table == add.Table && len(k.Key.Columns) == 1 &&
+				k.Key.Columns[0] == add.Column.Name {
+				return true
+			}
+		case CreateIndex:
+			if k.Table == add.Table && k.Index.Unique && len(k.Index.Parts) == 1 &&
+				k.Index.Parts[0].Column == add.Column.Name {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // unquote reads a name written in double quotes, with a quote in it doubled.
