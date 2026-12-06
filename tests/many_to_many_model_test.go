@@ -78,6 +78,7 @@ func TestConformanceManyToManyThroughModel(t *testing.T) {
 
 		ann := &pivotModelStudent{Name: "Ann"}
 		math := &pivotModelCourse{Title: "Math"}
+
 		require.NoError(t, db.Students.Insert(ctx, ann))
 		require.NoError(t, db.Courses.Insert(ctx, math))
 		require.NotZero(t, ann.ID)
@@ -121,4 +122,171 @@ func TestConformanceManyToManyThroughModel(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 2, studentCount, "each distinct pair gets exactly one join row")
 	})
+}
+
+// A modelled join table with a bare string primary key and no generator or
+// default must fail with ErrZeroKey, like an Insert of the same model: without
+// the check the empty key inserts once and then makes every later distinct pair
+// hit the primary key, where the target-less ON CONFLICT DO NOTHING silently
+// drops the row.
+type pivotStringOwner struct {
+	ant.Base
+	Name  string
+	Links []pivotStringTarget
+}
+
+func (pivotStringOwner) Configure(b *ant.ModelBuilder[pivotStringOwner]) {
+	b.Table("pivot_string_owners")
+
+	b.ManyToMany(&PivotStringOwners.Links).
+		Through("pivot_string_joins").
+		PivotColumns("owner_id", "target_id")
+}
+
+type pivotStringTarget struct {
+	ant.Base
+	Title string
+}
+
+func (pivotStringTarget) Configure(b *ant.ModelBuilder[pivotStringTarget]) {
+	b.Table("pivot_string_targets")
+}
+
+type pivotStringJoin struct {
+	ID       string
+	OwnerID  int64
+	TargetID int64
+}
+
+func (pivotStringJoin) Configure(b *ant.ModelBuilder[pivotStringJoin]) {
+	b.Table("pivot_string_joins")
+}
+
+var (
+	PivotStringOwners  = ant.Fields[pivotStringOwner]()
+	PivotStringTargets = ant.Fields[pivotStringTarget]()
+)
+
+type pivotStringDB struct {
+	ant.Context
+	Owners  ant.Table[pivotStringOwner]
+	Targets ant.Table[pivotStringTarget]
+	Joins   ant.Table[pivotStringJoin]
+}
+
+func TestConformanceManyToManyThroughModelZeroKey(t *testing.T) {
+	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		db, err := ant.Open[pivotStringDB](ctx, target.Dialect, target.DSN, ant.WithTracking(false))
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		owner := &pivotStringOwner{Name: "o"}
+		tgt := &pivotStringTarget{Title: "t"}
+
+		require.NoError(t, db.Owners.Insert(ctx, owner))
+		require.NoError(t, db.Targets.Insert(ctx, tgt))
+
+		err = ant.Link(ctx, db, owner, &PivotStringOwners.Links, tgt)
+		require.ErrorIs(t, err, ant.ErrZeroKey)
+	})
+}
+
+// D3 regression: on SQLite a default-tagged join column must be omitted from
+// the pivot insert (the renderer refuses DEFAULT in a VALUES list), and the
+// table default must fill it. Hand-written DDL stands in for the schema the
+// fixed EnsureCreated emits; the database-backed EnsureCreated path is
+// PostgreSQL-only.
+func TestConformanceManyToManyThroughModelDefaultsSQLite(t *testing.T) {
+	testdb.ForOnly(t, []string{"sqlite"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		ddl := `
+CREATE TABLE pivot_sqlite_owners (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE pivot_sqlite_targets (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+CREATE TABLE pivot_sqlite_joins (
+	id INTEGER PRIMARY KEY,
+	owner_id INTEGER NOT NULL,
+	target_id INTEGER NOT NULL,
+	role TEXT NOT NULL DEFAULT 'member',
+	UNIQUE (owner_id, target_id)
+)`
+
+		_, err := target.DB.ExecContext(ctx, ddl)
+		require.NoError(t, err)
+
+		db, err := ant.Open[pivotSQLiteDB](ctx, target.Dialect, target.DSN, ant.WithTracking(false))
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		owner := &pivotSQLiteOwner{Name: "o"}
+		tgt := &pivotSQLiteTarget{Title: "t"}
+
+		require.NoError(t, db.Owners.Insert(ctx, owner))
+		require.NoError(t, db.Targets.Insert(ctx, tgt))
+
+		require.NoError(t, ant.Link(ctx, db, owner, &PivotSQLiteOwners.Links, tgt))
+		require.NoError(t, ant.Link(ctx, db, owner, &PivotSQLiteOwners.Links, tgt))
+
+		var (
+			role string
+			rows int
+		)
+
+		require.NoError(t, target.DB.QueryRowContext(
+			ctx,
+			`SELECT role, count(*) FROM pivot_sqlite_joins WHERE owner_id = ? AND target_id = ? GROUP BY role`,
+			owner.ID,
+			tgt.ID,
+		).Scan(&role, &rows))
+
+		require.Equal(t, "member", role)
+		require.Equal(t, 1, rows)
+	})
+}
+
+type pivotSQLiteOwner struct {
+	ID    int64
+	Name  string
+	Links []pivotSQLiteTarget
+}
+
+func (pivotSQLiteOwner) Configure(b *ant.ModelBuilder[pivotSQLiteOwner]) {
+	b.Table("pivot_sqlite_owners")
+
+	b.ManyToMany(&PivotSQLiteOwners.Links).
+		Through("pivot_sqlite_joins").
+		PivotColumns("owner_id", "target_id")
+}
+
+type pivotSQLiteTarget struct {
+	ID    int64
+	Title string
+}
+
+func (pivotSQLiteTarget) Configure(b *ant.ModelBuilder[pivotSQLiteTarget]) {
+	b.Table("pivot_sqlite_targets")
+}
+
+type pivotSQLiteJoin struct {
+	ID       int64
+	OwnerID  int64
+	TargetID int64
+	Role     string `ant:"default='member'"`
+}
+
+func (pivotSQLiteJoin) Configure(b *ant.ModelBuilder[pivotSQLiteJoin]) {
+	b.Table("pivot_sqlite_joins")
+}
+
+var PivotSQLiteOwners = ant.Fields[pivotSQLiteOwner]()
+
+type pivotSQLiteDB struct {
+	ant.Context
+	Owners  ant.Table[pivotSQLiteOwner]
+	Targets ant.Table[pivotSQLiteTarget]
+	Joins   ant.Table[pivotSQLiteJoin]
 }

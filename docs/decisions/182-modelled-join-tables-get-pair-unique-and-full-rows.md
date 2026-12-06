@@ -8,7 +8,7 @@ issues: [296]
 related: [44, 41, 51]
 changed_by: []
 code: [schema.go, unit.go, pivot.go]
-tests: [tests/many_to_many_model_test.go, tests/features/relations/many_to_many_model_test.go]
+tests: [tests/many_to_many_model_test.go, tests/features/relations/many_to_many_model_test.go, pivot_296_test.go]
 ---
 
 # 182. A modelled join table gets the pair unique key and full column writes
@@ -29,7 +29,8 @@ That left two gaps for a `Through("...")` table that is also a registered model:
 When the pivot table name resolves to a registered model:
 
 - `EnsureCreated` adds a unique key on `(local, foreign)` to that table unless a primary key, unique constraint, or unique index already covers the pair. The model keeps its own primary key; the pair unique is what makes the decision-44 conflict handling idempotent for every writer, not only `Link`.
-- `pivotInsert` builds each pivot row from a fresh instance of the join model, assigns the owner and target keys to the pair fields, stamps `CreatedAt`/`UpdatedAt` and runs the model's key generators exactly as `Insert` does, and writes the model's writable columns — `DEFAULT` for a zero `default=` field and omission of a database-generated zero key. The statement keeps the same conflict/`MERGE` shape as the model-less path.
+- `pivotInsert` builds each pivot row from a fresh instance of the join model, assigns the owner and target keys to the pair fields (including pointer/nullable pair columns), stamps `Version`, `CreatedAt`/`UpdatedAt` and the discriminator and runs the model's key generators exactly as `Insert` does, and refuses a zero key that nothing generates (`ErrZeroKey`). Columns the database fills — a generated zero key and `default=` fields of the fresh entity, which stay zero and are never assigned — are omitted from the column list so the defaults apply on every dialect. Emitting `DEFAULT` in the values instead would be rejected by SQLite's VALUES renderer and is illegal inside a SQL Server `MERGE` USING table-value constructor. The statement keeps the same conflict/`MERGE` shape as the model-less path; the MERGE `ON` still matches only the pair.
+- Pair coverage is matched order-independently, so a reverse-ordered primary key or unique constraint on the same two columns (common when both sides configure the relation with swapped names) is recognised and no redundant unique is added to a model-less pivot table.
 - `Link`, `SyncLinks`, `Toggle`, and the tracked `pivotChange` path all resolve the join model through the context's registered models, so every pivot write path behaves the same.
 - `Link` remains a direct write: it does not run the join model's hooks or join the unit of work, matching the model-less pivot path.
 

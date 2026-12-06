@@ -1236,10 +1236,17 @@ func (b *schemaBuilder) pivot(m *meta.Model, r *meta.Relation, link meta.Link) e
 }
 
 // pivotPairKeyExists reports whether t already constrains the pivot pair with a
-// primary key, unique constraint, or unique index, in the pivot column order.
+// primary key, unique constraint, or unique index. Column order does not matter:
+// a reverse-ordered key covers the same pair (the relation may be configured
+// from both sides with swapped local/foreign names).
 func pivotPairKeyExists(t *schema.Table, local, foreign string) bool {
 	pair := func(cols []string) bool {
-		return len(cols) == 2 && cols[0] == local && cols[1] == foreign
+		if len(cols) != 2 {
+			return false
+		}
+
+		return (cols[0] == local && cols[1] == foreign) ||
+			(cols[0] == foreign && cols[1] == local)
 	}
 
 	if t.PrimaryKey != nil && pair(t.PrimaryKey.Columns) {
@@ -1252,7 +1259,8 @@ func pivotPairKeyExists(t *schema.Table, local, foreign string) bool {
 
 	return slices.ContainsFunc(t.Indexes, func(i *schema.Index) bool {
 		return i.Unique && len(i.Parts) == 2 &&
-			i.Parts[0].Column == local && i.Parts[1].Column == foreign
+			((i.Parts[0].Column == local && i.Parts[1].Column == foreign) ||
+				(i.Parts[0].Column == foreign && i.Parts[1].Column == local))
 	})
 }
 

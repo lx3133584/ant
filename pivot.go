@@ -59,19 +59,19 @@ func pivotKeys[T, R any](
 	return s, r.Pivot, local, foreign, nil
 }
 
-// pivotJoinModel resolves the registered model that owns the pivot table when
-// the join table is a model of its own (#296). It returns nil for the
-// model-less pivot table ant creates from the relation's two key columns.
+// pivotJoinModel resolves the registered writable model that owns the pivot
+// table when the join table is a model of its own (#296). It returns nil for
+// the model-less pivot table ant creates from the relation's two key columns,
+// and when the matching table is only a read-only view or another model sharing
+// the name (the caller then uses the two-column pivot path).
 func pivotJoinModel(s *state, p *meta.Pivot) (*meta.Model, error) {
 	list, err := models(s.self)
 	if err != nil {
 		return nil, err
 	}
 
-	var readOnlyMatch *meta.Model
-
 	for _, m := range list {
-		if m.Table.Name != p.Table.Name {
+		if m.Table.Name != p.Table.Name || m.ReadOnly {
 			continue
 		}
 
@@ -79,18 +79,10 @@ func pivotJoinModel(s *state, p *meta.Pivot) (*meta.Model, error) {
 			continue
 		}
 
-		// The writable join model is the table itself; a read-only view or
-		// another model sharing the name must not supply the insert columns.
-		if !m.ReadOnly {
-			return m, nil
-		}
-
-		if readOnlyMatch == nil {
-			readOnlyMatch = m
-		}
+		return m, nil
 	}
 
-	return readOnlyMatch, nil
+	return nil, nil
 }
 
 // savedKey returns a key, or false for an entity not saved yet.

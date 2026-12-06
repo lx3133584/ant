@@ -240,9 +240,21 @@ func pivotInsert(
 
 	stampPivotEntity(jm, probePtr, now)
 
+	// Refuse a zero key that nothing generates, as Insert does (decision 150),
+	// instead of inserting an empty key that later pairs collide on.
+	if err := zeroKey(jm, probePtr); err != nil {
+		return nil, err
+	}
+
 	if key := jm.Key(); key != nil && key.Generated && key.Value(probePtr).IsZero() {
 		columns = insertColumns(jm, true)
 	}
+
+	// Default-tagged fields of a fresh pivot entity stay zero and are never
+	// assigned; omit them so the column defaults apply on every dialect instead
+	// of emitting DEFAULT (rejected by SQLite's VALUES renderer and illegal in
+	// a SQL Server MERGE USING table-value constructor).
+	columns = pivotDropDefaultColumns(columns)
 
 	columnNames := make([]string, len(columns))
 
@@ -276,6 +288,20 @@ func pivotInsert(
 	}
 
 	return pivotMergeStatement(p, columnNames, rows), nil
+}
+
+// pivotDropDefaultColumns returns the columns without default-tagged fields.
+// It allocates a new slice instead of deleting from the shared model metadata.
+func pivotDropDefaultColumns(columns []*meta.Field) []*meta.Field {
+	kept := make([]*meta.Field, 0, len(columns))
+
+	for _, f := range columns {
+		if !f.Default {
+			kept = append(kept, f)
+		}
+	}
+
+	return kept
 }
 
 // pivotUniqueKeys drops repeated target keys while keeping their order.
@@ -365,6 +391,32 @@ func setPivotField(f *meta.Field, entity unsafe.Pointer, value any) error {
 		return nil
 	}
 
+	// A nullable pair column is often a pointer field (*int64, *string).
+	// Allocate the pointer and set the converted key on its element.
+	if f.Type.Kind() == reflect.Pointer {
+		elem := f.Type.Elem()
+
+		ev := rv
+		if !ev.Type().AssignableTo(elem) {
+			if !ev.Type().ConvertibleTo(elem) {
+				return fmt.Errorf(
+					"column %s is %s but the relation key is %T",
+					f.Column,
+					f.Type,
+					value,
+				)
+			}
+
+			ev = ev.Convert(elem)
+		}
+
+		ptr := reflect.New(elem)
+		ptr.Elem().Set(ev)
+		target.Set(ptr)
+
+		return nil
+	}
+
 	return fmt.Errorf("column %s is %s but the relation key is %T", f.Column, f.Type, value)
 }
 
@@ -372,10 +424,18 @@ func setPivotField(f *meta.Field, entity unsafe.Pointer, value any) error {
 // a join-model row written through the pivot path. Link stays a direct write
 // and does not run the join model's hooks, as for a model-less pivot table.
 func stampPivotEntity(m *meta.Model, entity unsafe.Pointer, now time.Time) {
+	if v := m.Version; v != nil && v.Value(entity).IsZero() {
+		v.Value(entity).SetInt(1)
+	}
+
 	for _, f := range []*meta.Field{m.Created, m.Updated} {
 		if f != nil && f.Value(entity).IsZero() {
 			setTime(f, entity, now)
 		}
+	}
+
+	if d := m.Discriminator; d != nil && d.Value(entity).IsZero() {
+		d.Value(entity).Set(reflect.ValueOf(m.DiscriminatorValue))
 	}
 
 	for _, f := range m.Keys {
