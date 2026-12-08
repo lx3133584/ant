@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strconv"
 	"time"
 	"unsafe"
 
@@ -631,8 +633,12 @@ func WithConflict(c *Conflict) InsertOption { return func(o *insertOptions) { o.
 
 // InsertMany writes many rows quickly, in multi-row statements inside one
 // transaction, and returns how many were inserted. Unlike Insert, it ignores
-// relations and does not track the rows. Generated keys are copied back, except
-// with WithConflict, where rows may be skipped.
+// relations and does not track the rows. What the database fills is read back
+// into the structs, as Insert does: generated keys, columns with a default a row
+// leaves zero, and read-only columns. Rows whose key the database fills from a
+// default go in one at a time, since nothing else ties a returned row to its
+// struct, and a database with no RETURNING refuses them, as Insert does. With
+// WithConflict, where rows may be skipped, only generated keys are read back.
 func (t *Table[T]) InsertMany(
 	ctx context.Context,
 	entities []*T,
@@ -692,13 +698,17 @@ func (t *Table[T]) InsertMany(
 	var (
 		total    int64
 		assigned []*T
+		filled   []filledRows[T]
 	)
 
 	key := model.Key()
 
 	groups := keyGroups(model, entities)
 
-	if o.conflict != nil && !o.conflict.nothing {
+	// Without a conflict, the rows of a group leave the same columns to their
+	// defaults, so what to read back is the same for all of them. DoNothing
+	// writes no update, so its rows need no such split.
+	if o.conflict == nil || !o.conflict.nothing {
 		groups = defaultGroups(model, groups)
 	}
 
@@ -706,6 +716,33 @@ func (t *Table[T]) InsertMany(
 		for _, group := range groups {
 			generated := key != nil && key.Generated && key.Value(unsafe.Pointer(group[0])).IsZero()
 			columns := insertColumns(model, generated)
+
+			// With a conflict, rows may be skipped or meet a stored row, so
+			// nothing is read back but the key, as the doc says.
+			if fills := databaseFills(model, unsafe.Pointer(group[0])); o.conflict == nil &&
+				slices.ContainsFunc(fills, func(f *meta.Field) bool {
+					return f != key || !generated
+				}) {
+				filled = append(filled, filledRows[T]{fields: fills})
+
+				n, err := t.insertReadingBack(
+					ctx,
+					to,
+					model,
+					group,
+					columns,
+					fills,
+					o.batch,
+					&filled[len(filled)-1].rows,
+				)
+				if err != nil {
+					return err
+				}
+
+				total += n
+
+				continue
+			}
 
 			size := min(
 				o.batch,
@@ -737,10 +774,287 @@ func (t *Table[T]) InsertMany(
 			key.Value(unsafe.Pointer(e)).SetZero()
 		}
 
+		// What was read back was zero before, as the database filled it.
+		for _, f := range filled {
+			for _, e := range f.rows {
+				for _, field := range f.fields {
+					field.Value(unsafe.Pointer(e)).SetZero()
+				}
+			}
+		}
+
 		return 0, err
 	}
 
 	return total, nil
+}
+
+// filledRows are the rows a group wrote and what the database filled in them.
+type filledRows[T any] struct {
+	fields []*meta.Field
+	rows   []*T
+}
+
+// databaseFills lists the fields the database fills in the row at entity, which
+// an insert reads back: those left zero that have a default or are generated,
+// and the read-only ones a trigger or an expression keeps.
+func databaseFills(model *meta.Model, entity unsafe.Pointer) []*meta.Field {
+	var out []*meta.Field
+
+	for _, f := range model.Writable() {
+		if f.FromDatabase() && f.Value(entity).IsZero() {
+			out = append(out, f)
+		}
+	}
+
+	for _, f := range model.Fields {
+		if f.ReadOnly && !f.Computed && !f.WriteOnly {
+			out = append(out, f)
+		}
+	}
+
+	return out
+}
+
+// insertReadingBack writes a group whose rows leave fills to the database, and
+// reads them back into the structs, as Insert does. Rows go in batches when each
+// stored row can be tied to its struct: by a key the application gave, which
+// one SELECT after the insert matches in the database, so the database compares
+// keys its own way; or by a generated key through RETURNING, which one statement
+// draws in row order. Otherwise, as for a key the database fills from a default,
+// a model with no key, or a generated key without RETURNING, which LastInsertId
+// reports one at a time, the rows go in one by one the way Insert writes them,
+// refusals included. Written collects the rows whose fills may have been set.
+func (t *Table[T]) insertReadingBack(
+	ctx context.Context,
+	to exec.Executor,
+	model *meta.Model,
+	group []*T,
+	columns []*meta.Field,
+	fills []*meta.Field,
+	size int,
+	written *[]*T,
+) (int64, error) {
+	key := model.Key()
+	generated := key != nil && key.Generated && slices.Contains(fills, key)
+
+	given := len(model.Keys) > 0 &&
+		!slices.ContainsFunc(model.Keys, func(f *meta.Field) bool {
+			return slices.Contains(fills, f)
+		})
+
+	if !given && (!generated || !t.state.dialect.SupportsReturning()) {
+		u := newUnit(t.state)
+
+		for _, e := range group {
+			n := node{model: model, entity: unsafe.Pointer(e)}
+
+			// Before the write, so a failure partway through, as in its
+			// read-back, still sets what it may have filled back to zero.
+			*written = append(*written, e)
+
+			if err := u.create(ctx, to, &n); err != nil {
+				return 0, err
+			}
+		}
+
+		return int64(len(group)), nil
+	}
+
+	limit := dialect.SyntaxOf(t.state.dialect).ParameterLimit()
+	size = min(size, limit/max(len(columns), 1))
+
+	if given {
+		// The SELECT binds each key twice: to find the row, and to name it.
+		size = min(size, limit/(2*len(model.Keys)))
+	}
+
+	for batch := range slices.Chunk(group, size) {
+		read := t.readBackGenerated
+
+		if given {
+			read = t.readBackByKey
+		}
+
+		stored, err := read(ctx, to, model, batch, columns, fills)
+		if err != nil {
+			return 0, err
+		}
+
+		for i, e := range batch {
+			for _, f := range fills {
+				f.Value(unsafe.Pointer(e)).Set(f.Value(unsafe.Pointer(stored[i])))
+				f.InUTC(unsafe.Pointer(e))
+			}
+		}
+
+		*written = append(*written, batch...)
+	}
+
+	return int64(len(group)), nil
+}
+
+// readBackGenerated inserts batch, whose generated keys the database draws, and
+// returns its stored rows in the order of batch. One statement draws the keys
+// in row order, while RETURNING promises no order, so ascending keys put the
+// rows in order.
+func (t *Table[T]) readBackGenerated(
+	ctx context.Context,
+	to exec.Executor,
+	model *meta.Model,
+	batch []*T,
+	columns []*meta.Field,
+	fills []*meta.Field,
+) (stored []*T, err error) {
+	stmt := insertRows(model, batch, columns)
+	stmt.Returning = make([]qb.Selected, len(fills))
+
+	for i, f := range fills {
+		stmt.Returning[i] = qb.Selected{Value: qb.Column{Name: f.Column}}
+	}
+
+	rows, err := t.state.queryOn(ctx, to, stmt)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	dest := make([]any, len(fills))
+
+	for rows.Next() {
+		row := new(T)
+
+		for i, f := range fills {
+			dest[i] = f.Dest(unsafe.Pointer(row))
+		}
+
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+
+		stored = append(stored, row)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if len(stored) != len(batch) {
+		return nil, fmt.Errorf("ant: insert returned %d rows for %d", len(stored), len(batch))
+	}
+
+	key := model.Key()
+
+	slices.SortFunc(stored, func(a, b *T) int {
+		return compareKeys(key.Value(unsafe.Pointer(a)), key.Value(unsafe.Pointer(b)))
+	})
+
+	return stored, nil
+}
+
+// readBackByKey inserts batch, whose keys the application gave, and reads its
+// stored rows back in the order of batch. The SELECT finds them by their keys
+// and names each by its place in batch, so the database compares the keys its
+// own way, as it stored them: a time at the column's precision, a fixed-width
+// text padded, a value its driver.Valuer wrote, a uuid in its own form.
+func (t *Table[T]) readBackByKey(
+	ctx context.Context,
+	to exec.Executor,
+	model *meta.Model,
+	batch []*T,
+	columns []*meta.Field,
+	fills []*meta.Field,
+) (stored []*T, err error) {
+	if _, err := t.state.runOn(ctx, to, insertRows(model, batch, columns)); err != nil {
+		return nil, err
+	}
+
+	place := qb.Case{Whens: make([]qb.When, len(batch))}
+
+	for i, e := range batch {
+		place.Whens[i] = qb.When{
+			If:   qb.And{Children: keyConditions(model, unsafe.Pointer(e))},
+			Then: qb.Fragment{SQL: strconv.Itoa(i)},
+		}
+	}
+
+	read := &qb.Select{
+		Columns: []qb.Selected{{Value: place}},
+		From:    qb.Source{Table: model.Table},
+		Where:   []qb.Cond{keysOf(model, batch)},
+	}
+
+	for _, f := range fills {
+		read.Columns = append(read.Columns, qb.Selected{Value: qb.Column{Name: f.Column}})
+	}
+
+	rows, err := t.state.queryOn(ctx, to, read)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	stored = make([]*T, len(batch))
+	dest := make([]any, 1+len(fills))
+
+	for rows.Next() {
+		var at int
+
+		row := new(T)
+		dest[0] = &at
+
+		for i, f := range fills {
+			dest[1+i] = f.Dest(unsafe.Pointer(row))
+		}
+
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+
+		if at < 0 || at >= len(batch) || stored[at] != nil {
+			return nil, fmt.Errorf("ant: insert read back row %d twice", at)
+		}
+
+		stored[at] = row
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i, row := range stored {
+		if row == nil {
+			return nil, fmt.Errorf(
+				"ant: insert returned no row for %s %v",
+				model.Type.Name(),
+				model.Keys[0].Value(unsafe.Pointer(batch[i])).Interface(),
+			)
+		}
+	}
+
+	return stored, nil
+}
+
+// keysOf matches the rows of batch by their keys.
+func keysOf[T any](model *meta.Model, batch []*T) qb.Cond {
+	match := qb.Or{Children: make([]qb.Cond, len(batch))}
+
+	for i, e := range batch {
+		match.Children[i] = qb.And{Children: keyConditions(model, unsafe.Pointer(e))}
+	}
+
+	return match
+}
+
+// compareKeys orders two generated keys, which are integers.
+func compareKeys(a, b reflect.Value) int {
+	if a.CanInt() {
+		return cmp.Compare(a.Int(), b.Int())
+	}
+
+	return cmp.Compare(a.Uint(), b.Uint())
 }
 
 // keyGroups splits entities into those that need a generated key and the rest,
@@ -824,15 +1138,8 @@ func insertColumns(model *meta.Model, generated bool) []*meta.Field {
 	)
 }
 
-func (t *Table[T]) insertBatch(
-	ctx context.Context,
-	to exec.Executor,
-	model *meta.Model,
-	batch []*T,
-	columns []*meta.Field,
-	conflict *Conflict,
-	generated bool,
-) (int64, error) {
+// insertRows builds a multi-row INSERT of batch into columns.
+func insertRows[T any](model *meta.Model, batch []*T, columns []*meta.Field) *qb.Insert {
 	stmt := &qb.Insert{
 		Table:   model.Table,
 		Columns: make([]string, len(columns)),
@@ -848,6 +1155,20 @@ func (t *Table[T]) insertBatch(
 	for i, e := range batch {
 		stmt.Rows[i] = values.row(i, columns, unsafe.Pointer(e))
 	}
+
+	return stmt
+}
+
+func (t *Table[T]) insertBatch(
+	ctx context.Context,
+	to exec.Executor,
+	model *meta.Model,
+	batch []*T,
+	columns []*meta.Field,
+	conflict *Conflict,
+	generated bool,
+) (int64, error) {
+	stmt := insertRows(model, batch, columns)
 
 	if conflict != nil {
 		// The rows of a batch leave the same columns to their defaults, so the
@@ -992,13 +1313,15 @@ func (t *Table[T]) InsertFrom(
 // stops this insert, it returns that row. In a transaction, on a database with
 // row locks, it reads that row with FOR UPDATE, since the transaction's
 // snapshot may not show it, and the row stays locked until the transaction
-// ends, ready to change. The bool reports whether e was created.
+// ends, ready to change. Its reads go to the primary, never to a replica, which
+// may not hold the row yet. The bool reports whether e was created.
 func (t *Table[T]) FirstOrCreate(ctx context.Context, e *T, conds ...Cond) (*T, bool, error) {
 	if e == nil {
 		return nil, false, ErrNilEntity
 	}
 
 	t = t.in(ctx)
+	ctx = OnPrimary(ctx)
 
 	q := t.query().Where(conds...)
 
@@ -1052,9 +1375,10 @@ func (t *Table[T]) FirstOrCreate(ctx context.Context, e *T, conds ...Cond) (*T, 
 }
 
 // FirstOrNew returns the first row that meets conds, or e, not saved. The bool
-// reports whether a row was found.
+// reports whether a row was found. Since the row is to be saved next, it is read
+// from the primary, never from a replica, which may not hold it yet.
 func (t *Table[T]) FirstOrNew(ctx context.Context, e *T, conds ...Cond) (*T, bool, error) {
-	found, err := t.query().Where(conds...).First(ctx)
+	found, err := t.query().Where(conds...).First(OnPrimary(ctx))
 
 	switch {
 	case err == nil:

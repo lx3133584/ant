@@ -459,7 +459,9 @@ func bindNamed(d Dialect, query string, named map[string]any) (string, []any, er
 
 		i += len(name) + 1
 
-		if text, seen := used[name]; seen {
+		// A numbered placeholder can be written again for the same value, but
+		// each ? takes its own, so the value is bound again at each use.
+		if text, seen := used[name]; seen && numbered(d) {
 			b.out.WriteString(text)
 
 			continue
@@ -476,6 +478,10 @@ func bindNamed(d Dialect, query string, named map[string]any) (string, []any, er
 
 	return b.out.String(), b.args, nil
 }
+
+// numbered reports whether d's placeholders name their position, as $1 and @p1
+// do, rather than taking the next argument, as ? does.
+func numbered(d Dialect) bool { return d.Placeholder(1) != d.Placeholder(2) }
 
 func bindMarks(d Dialect, query string, args []any) (string, []any, error) {
 	b := &binder{d: d}
