@@ -1325,12 +1325,14 @@ func (c *Context) EnsureCreated(ctx context.Context) error {
 	}
 
 	// Inspect names the default schema "", which a model may name outright.
-	target, err = liveschema.Relative(ctx, d, c.state.exec, target)
+	// Introspection is bootstrap metadata reading on the primary pool rather
+	// than a user statement, so it uses the concrete pool the schema seam needs.
+	target, err = liveschema.Relative(ctx, d, c.state.db, target)
 	if err != nil {
 		return err
 	}
 
-	live, err := d.Inspector.Inspect(ctx, d, c.state.exec, target.Schemas)
+	live, err := d.Inspector.Inspect(ctx, d, c.state.db, target.Schemas)
 	if err != nil {
 		return err
 	}

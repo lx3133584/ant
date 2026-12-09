@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/skudra-go/ant/dialect"
@@ -92,7 +93,7 @@ func (p *Plain) ExecContext(ctx context.Context, query string, args ...any) (sql
 }
 
 // QueryContext implements Executor.
-func (p *Plain) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+func (p *Plain) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
 	rows, err := p.Executor.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, &Error{query, err, p.Detailed}
@@ -110,7 +111,10 @@ func Wrap(e Executor, interceptors []Interceptor, replica, detailed bool) Execut
 	return &Observed{e, interceptors, replica, detailed}
 }
 
-func (o *Observed) before(ctx context.Context, s *Statement) (context.Context, func(error), error) {
+func (o *Observed) before(
+	ctx context.Context,
+	s *Statement,
+) (context.Context, time.Time, func(error, time.Duration), error) {
 	for i, in := range o.Interceptors {
 		next, err := in.Before(ctx, s)
 		if err != nil {
@@ -118,7 +122,7 @@ func (o *Observed) before(ctx context.Context, s *Statement) (context.Context, f
 				earlier.After(ctx, s, Outcome{Err: err})
 			}
 
-			return ctx, nil, err
+			return ctx, time.Time{}, nil, err
 		}
 
 		ctx = next
@@ -126,26 +130,28 @@ func (o *Observed) before(ctx context.Context, s *Statement) (context.Context, f
 
 	start := time.Now()
 
-	return ctx, func(err error) {
-		outcome := Outcome{Duration: time.Since(start), Err: err}
+	emit := func(err error, duration time.Duration) {
+		outcome := Outcome{Duration: duration, Err: err}
 
 		for i := len(o.Interceptors) - 1; i >= 0; i-- {
 			o.Interceptors[i].After(ctx, s, outcome)
 		}
-	}, nil
+	}
+
+	return ctx, start, emit, nil
 }
 
 // ExecContext implements Executor.
 func (o *Observed) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	s := &Statement{SQL: query, Args: args, Replica: o.Replica}
 
-	ctx, done, err := o.before(ctx, s)
+	ctx, start, emit, err := o.before(ctx, s)
 	if err != nil {
 		return nil, err
 	}
 
 	result, err := o.Executor.ExecContext(ctx, s.SQL, s.Args...)
-	done(err)
+	emit(err, time.Since(start))
 
 	if err != nil {
 		return nil, &Error{s.SQL, err, o.Detailed}
@@ -155,20 +161,79 @@ func (o *Observed) ExecContext(ctx context.Context, query string, args ...any) (
 }
 
 // QueryContext implements Executor.
-func (o *Observed) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+func (o *Observed) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
 	s := &Statement{SQL: query, Args: args, Replica: o.Replica}
 
-	ctx, done, err := o.before(ctx, s)
+	ctx, start, emit, err := o.before(ctx, s)
 	if err != nil {
 		return nil, err
 	}
 
 	rows, err := o.Executor.QueryContext(ctx, s.SQL, s.Args...)
-	done(err)
+
+	// Duration ends when the database answers, as the metrics docs state; the
+	// error is only known once the rows are read, so the final After is held
+	// until the wrapped rows close (#423).
+	answered := time.Since(start)
 
 	if err != nil {
+		emit(err, answered)
+
 		return nil, &Error{s.SQL, err, o.Detailed}
 	}
 
-	return rows, nil
+	return &observedRows{
+		Rows:   rows,
+		finish: func(err error) { emit(err, answered) },
+	}, nil
+}
+
+// observedRows finalizes the interceptor outcome when the rows finish. A
+// driver can report an error while the rows are read (MariaDB/SQL Server
+// RETURNING/OUTPUT, a later PostgreSQL row, or a scan conversion failure) after
+// QueryContext returned nil; the immediate call could not see it (#423).
+type observedRows struct {
+	Rows
+	finish func(error)
+	once   sync.Once
+	err    error
+}
+
+func (r *observedRows) Next() bool {
+	ok := r.Rows.Next()
+	if !ok {
+		if err := r.Rows.Err(); err != nil {
+			r.err = err
+		}
+	}
+
+	return ok
+}
+
+func (r *observedRows) Scan(dest ...any) error {
+	err := r.Rows.Scan(dest...)
+	if err != nil {
+		r.err = err
+	}
+
+	return err
+}
+
+func (r *observedRows) Close() error {
+	closeErr := r.Rows.Close()
+
+	r.once.Do(func() {
+		err := r.err
+		if err == nil {
+			err = r.Rows.Err()
+		}
+
+		if err == nil {
+			err = closeErr
+		}
+
+		r.finish(err)
+	})
+
+	return closeErr
 }
