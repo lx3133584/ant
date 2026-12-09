@@ -28,8 +28,9 @@ const (
 
 // Directive prefixes, read from comments at the top of a migration.
 const (
-	noTransactionDirective = "ant:no-transaction"
-	replacesDirective      = "ant:replaces"
+	noTransactionDirective    = "ant:no-transaction"
+	deferForeignKeysDirective = "ant:defer-foreign-keys"
+	replacesDirective         = "ant:replaces"
 )
 
 // Migration is one unit of schema change.
@@ -43,12 +44,15 @@ type Migration struct {
 	// repeatable migration, it is also its identity.
 	File string
 	// SQL is the migration's text. Comments at the top can hold directives:
-	// -- ant:no-transaction runs it outside a transaction.
+	// -- ant:no-transaction runs it outside a transaction, and
+	// -- ant:defer-foreign-keys runs it with foreign key checks off, and
+	// checks the rows once it has run, as SQLite's table rebuilds need.
 	SQL string
 
-	run           func(ctx context.Context, db any, tx *sql.Tx) error // a Go migration
-	noTransaction bool
-	replaces      string
+	run              func(ctx context.Context, db any, tx *sql.Tx) error // a Go migration
+	noTransaction    bool
+	deferForeignKeys bool
+	replaces         string
 }
 
 // ID identifies the migration in messages and in the snapshot.
@@ -102,6 +106,8 @@ func (m *Migration) readDirectives() error {
 		switch {
 		case fields[0] == noTransactionDirective:
 			m.noTransaction = true
+		case fields[0] == deferForeignKeysDirective:
+			m.deferForeignKeys = true
 		case fields[0] == replacesDirective:
 			if len(fields) != 2 {
 				return fmt.Errorf(
@@ -132,7 +138,7 @@ func (m *Migration) readDirectives() error {
 // transaction (#182). And ant runs each migration in a transaction of its own,
 // which a COMMIT in the file ends: the statements before it stayed when a later
 // one failed, though the error said the file was rolled back (#181).
-func (m Migration) checkBody(d schema.Dialect) error {
+func (m Migration) checkBody(d *schema.Dialect) error {
 	if m.run != nil {
 		return nil
 	}
@@ -157,8 +163,10 @@ func (m Migration) checkBody(d schema.Dialect) error {
 
 		// One the top already gives, as a squash that keeps the files has
 		// inside, changes nothing.
-		if fields := strings.Fields(comment); !leading && !m.noTransaction &&
-			len(fields) > 0 && fields[0] == noTransactionDirective {
+		fields := strings.Fields(comment)
+		if !leading && len(fields) > 0 &&
+			(fields[0] == noTransactionDirective && !m.noTransaction ||
+				fields[0] == deferForeignKeysDirective && !m.deferForeignKeys) {
 			return fmt.Errorf(
 				"%w: %s: -- %s at line %d comes after the first statement, where it is not read: "+
 					"move it into the comments at the top of the file",
@@ -174,7 +182,7 @@ func (m Migration) checkBody(d schema.Dialect) error {
 		return nil
 	}
 
-	for _, statement := range d.Split(m.SQL) {
+	for _, statement := range d.Runner.Split(d, m.SQL) {
 		if word := endsTransaction(statement); word != "" {
 			return fmt.Errorf(
 				"%w: %s has a %s of its own. ant runs each migration in a transaction, "+
@@ -192,9 +200,11 @@ func (m Migration) checkBody(d schema.Dialect) error {
 }
 
 // endsTransaction returns the statement's first word if it starts or ends a
-// transaction, and "" otherwise. ROLLBACK TO a savepoint stays inside one.
+// transaction, and "" otherwise. ROLLBACK TO a savepoint stays inside one, as
+// does SQL Server's ROLLBACK TRANSACTION with a savepoint's name: ant's own
+// transaction has none.
 func endsTransaction(statement string) string {
-	words := leadingWords(statement, 2)
+	words := leadingWords(statement, 3)
 	if len(words) == 0 {
 		return ""
 	}
@@ -203,7 +213,10 @@ func endsTransaction(statement string) string {
 	case "BEGIN", "START", "COMMIT", "END", "ABORT":
 		return words[0]
 	case "ROLLBACK":
-		if len(words) < 2 || words[1] != "TO" {
+		savepoint := len(words) >= 2 && words[1] == "TO" ||
+			len(words) == 3 && (words[1] == "TRAN" || words[1] == "TRANSACTION")
+
+		if !savepoint {
 			return words[0]
 		}
 	}

@@ -16,11 +16,13 @@ func TestReset(t *testing.T) {
 		must[V1DB](p, "up")
 
 		p.sql(
-			"INSERT INTO accounts (created_at, updated_at, name, email) VALUES (now(), now(), 'ada', 'ada@example.com')",
+			"INSERT INTO accounts (created_at, updated_at, name, email) VALUES (CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'ada', 'ada@example.com')",
 		)
 
 		p.sql("CREATE TABLE stray (id int)")
-		database := scalar[string](p, "SELECT current_database()")
+		m := p.migrations()
+		database, err := m.Runner.Database(t.Context(), m, p.target.DB)
+		require.NoError(t, err)
 
 		t.Run("with no terminal and no confirmation, it refuses", func(t *testing.T) {
 			_, err := run[V1DB](p, "reset")
@@ -128,10 +130,23 @@ func TestFileBodyIsChecked(t *testing.T) {
 		}
 
 		t.Run("savepoints stay inside the transaction", func(t *testing.T) {
+			if !p.rollsBack() {
+				t.Skip(
+					"MySQL commits each CREATE TABLE, which ends the transaction and its savepoints",
+				)
+			}
+
+			// SQL Server spells a savepoint its own way, and has no RELEASE.
+			save, back, release := "SAVEPOINT s;", "ROLLBACK TO SAVEPOINT s;", "RELEASE s;\n"
+
+			if p.target.Name == "sqlserver" {
+				save, back, release = "SAVE TRANSACTION s;", "ROLLBACK TRANSACTION s;", ""
+			}
+
 			p.write(
 				"versions/0001_savepoint.up.sql",
-				"SAVEPOINT s;\nCREATE TABLE audit_a (id int);\n"+
-					"ROLLBACK TO SAVEPOINT s;\nRELEASE s;\nCREATE TABLE audit_b (id int);\n"+
+				save+"\nCREATE TABLE audit_a (id int);\n"+
+					back+"\n"+release+"CREATE TABLE audit_b (id int);\n"+
 					"-- BEGIN; in a comment, and 'COMMIT' in a string, are no statements\nSELECT 'COMMIT';\n",
 			)
 
@@ -143,7 +158,7 @@ func TestFileBodyIsChecked(t *testing.T) {
 		t.Run("a file without a transaction may hold its own", func(t *testing.T) {
 			p.write(
 				"versions/0002_own.up.sql",
-				"-- ant:no-transaction\nBEGIN;\nCREATE TABLE audit_c (id int);\nCOMMIT;\n",
+				"-- ant:no-transaction\n"+p.begin()+"\nCREATE TABLE audit_c (id int);\nCOMMIT;\n",
 			)
 
 			must[V1DB](p, "up")
