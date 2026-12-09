@@ -2,6 +2,11 @@ name: PR CI
 
 # lint and test are required checks on main. They are gates over the jobs that
 # do the work, so keep those two names, or update the branch protection rule.
+#
+# vet runs first, as it is the quickest to fail: it builds every module, vets
+# the code and checks its layout. The slower linters and the database jobs start
+# only once it passes, so a pull request that does not build or is laid out
+# wrong stops in a few minutes, without running the databases.
 on:
   pull_request:
     branches: [main]
@@ -54,15 +59,15 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Code changed: $code" >> "$GITHUB_STEP_SUMMARY"
 
-  # lint is the required check. It passes when vet and staticcheck passed, or
-  # both skipped on a change to docs alone.
+  # lint is the required check. It passes when vet, golangci and staticcheck
+  # passed, or all three skipped on a change to docs alone.
   lint:
-    needs: [vet, staticcheck]
+    needs: [vet, golangci, staticcheck]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - env:
-          RESULTS: ${{ needs.vet.result }} ${{ needs.staticcheck.result }}
+          RESULTS: ${{ needs.vet.result }} ${{ needs.golangci.result }} ${{ needs.staticcheck.result }}
         run: |
           for result in $RESULTS; do
             case $result in
@@ -71,6 +76,8 @@ jobs:
             esac
           done
 
+  # vet is the gate the other jobs wait on: go build, go vet, antvet and
+  # antfmt -l, which take the least time.
   vet:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -81,8 +88,6 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           key: vet
-          paths: ~/.cache/golangci-lint
-      - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
       - run: make build
       - run: make vet
       # Only main saves its caches, which pull requests then start from.
@@ -92,10 +97,65 @@ jobs:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
 
+  # golangci runs golangci-lint, which checks the layout make fmt gives the code.
+  # wsl_v5 needs types, so golangci-lint first compiles every package and test
+  # (go list -export), and that is nearly all its time: the linters take seconds.
+  # Most of the compiling is ant's own tests, so it runs in two shards side by
+  # side: the value probes, which take the longest, and the rest with the
+  # nested modules.
+  golangci:
+    name: golangci (${{ matrix.shard }})
+    needs: vet
+    if: ${{ !cancelled() && needs.vet.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [probes, rest]
+    env:
+      # Without inlining the compiler does a third less work. golangci-lint
+      # reads only types from what it compiles, and inlining does not change them.
+      GOFLAGS: -gcflags=all=-l
+    steps:
+      - uses: actions/checkout@v7
+      - id: go
+        uses: ./.github/actions/setup-go
+        with:
+          key: golangci-${{ matrix.shard }}
+          paths: ~/.cache/golangci-lint
+      # The release binary installs in a second, where go install built it from
+      # source in over a minute. The minor version is pinned, so a new release
+      # cannot fail lint on its own.
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15
+          install-only: true
+          skip-cache: true
+      - shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          probes=./tests/features/value_handling/probes/...
+
+          if [ "$SHARD" = probes ]; then
+            make golangci PACKAGES=$probes
+          else
+            # golangci-lint takes directories, not import paths.
+            dirs=$(go list -f '{{.Dir}}' ./... | grep -v /tests/features/value_handling/probes/ | sed "s|^$PWD|.|" | tr '\n' ' ')
+            make golangci PACKAGES="$dirs"
+            make golangci-modules
+          fi
+      # Only main saves its caches, which pull requests then start from.
+      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
+
   # staticcheck takes the longest of the linters, so it has a runner of its own.
   staticcheck:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    needs: vet
+    if: ${{ !cancelled() && needs.vet.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -143,19 +203,20 @@ jobs:
           key: ${{ steps.go.outputs.key }}
 
   # test is the required check. It passes when the two jobs that test on
-  # PostgreSQL passed, or both skipped on a change to docs alone.
+  # PostgreSQL passed, or all skipped on a change to docs alone. It reads vet
+  # too: when vet fails the tests skip, and that skip must not pass as a run.
   test:
-    needs: [postgres, probes]
+    needs: [vet, postgres, probes]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - env:
-          RESULTS: ${{ needs.postgres.result }} ${{ needs.probes.result }}
+          RESULTS: ${{ needs.vet.result }} ${{ needs.postgres.result }} ${{ needs.probes.result }}
         run: |
           for result in $RESULTS; do
             case $result in
               success | skipped) ;;
-              *) echo "a test job ended with $result" && exit 1 ;;
+              *) echo "a test job, or vet before it, ended with $result" && exit 1 ;;
             esac
           done
 
@@ -165,8 +226,8 @@ jobs:
   # parallel, each on a schema of its own, after the few that must run alone,
   # and -failfast stops a package at its first failure.
   postgres:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    needs: vet
+    if: ${{ !cancelled() && needs.vet.result == 'success' }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -206,8 +267,8 @@ jobs:
   # The value probes take the longest to compile, so they build on a runner of
   # their own. They start no goroutines, so the race detector is left out.
   probes:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    needs: vet
+    if: ${{ !cancelled() && needs.vet.result == 'success' }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -245,8 +306,8 @@ jobs:
 
   dialects:
     name: ${{ matrix.dialect }} (${{ matrix.shard }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    needs: vet
+    if: ${{ !cancelled() && needs.vet.result == 'success' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -311,8 +372,8 @@ jobs:
           key: ${{ steps.go.outputs.key }}
 
   sqlite:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    needs: vet
+    if: ${{ !cancelled() && needs.vet.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

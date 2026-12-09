@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -89,6 +90,20 @@ func TestRawInto(t *testing.T) {
 		rows, err := ant.Raw[User](app, query, 18).All(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, []string{"Alice"}, names(rows))
+	})
+}
+
+func TestRawNamedArgumentUsedTwice(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		app := openApp(t, target)
+		seedUsers(t, app, "Alice", 30, "Bob", 40, "Cid", 50)
+
+		users, err := ant.Raw[User](app,
+			"SELECT * FROM users WHERE age = @age OR age = @age + 10",
+			sql.Named("age", 30),
+		).All(t.Context())
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"Alice", "Bob"}, names(users))
 	})
 }
 
