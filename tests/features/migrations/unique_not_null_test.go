@@ -84,7 +84,13 @@ func TestNewUniqueNotNullColumnOnRows(t *testing.T) {
 				warningLine = line
 			}
 		}
-		require.NotEmpty(t, warningLine, "the deferred-unique warning must be emitted as a comment line")
+
+		require.NotEmpty(
+			t,
+			warningLine,
+			"the deferred-unique warning must be emitted as a comment line",
+		)
+
 		require.Contains(t, warningLine, "-- WARNING:")
 		require.Contains(t, warningLine, "UPDATE unique_nicks SET nick = ...")
 
@@ -188,6 +194,7 @@ func TestNewUniqueUUIDNotNullColumnOnRows(t *testing.T) {
 		rows, err := p.target.DB.QueryContext(t.Context(),
 			`SELECT uuid FROM unique_uuids ORDER BY name`)
 		require.NoError(t, err)
+
 		defer rows.Close()
 
 		var uuids []string
