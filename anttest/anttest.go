@@ -103,7 +103,19 @@ func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file st
 		return err
 	}
 
+	written := 0
+
 	for i, row := range rows {
+		// A row that leaves out a column the rows before it gave takes that
+		// column's next generated value, so the sequence moves past them first.
+		if omits(row, rows[written:i]) {
+			if err := advanceSequences(ctx, h, d, table, rows[written:i]); err != nil {
+				return err
+			}
+
+			written = i
+		}
+
 		statement, args, err := insertRow(d, table, row)
 		if err != nil {
 			return fmt.Errorf("row %d: %w", i, err)
@@ -125,7 +137,20 @@ func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file st
 		}
 	}
 
-	return advanceSequences(ctx, h, d, table, rows)
+	return advanceSequences(ctx, h, d, table, rows[written:])
+}
+
+// omits reports whether row leaves out a column that one of before sets.
+func omits(row map[string]any, before []map[string]any) bool {
+	for _, earlier := range before {
+		for column := range earlier {
+			if _, ok := row[column]; !ok {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // identityColumn names the IDENTITY column of table on SQL Server, or "".

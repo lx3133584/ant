@@ -4,9 +4,11 @@ import (
 	"context"
 	"embed"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/skudra-go/ant"
 	"github.com/skudra-go/ant/anttest"
 	"github.com/skudra-go/ant/internal/testdb"
 )
@@ -80,5 +82,26 @@ func TestConformanceAnttestLoadKeepsGeneratedKeysAhead(t *testing.T) {
 				},
 			)
 		}
+	})
+}
+
+// A row without a key after rows with keys takes a key past them, on
+// PostgreSQL too, where the sequence moves before that row (#448).
+func TestConformanceAnttestLoadKeylessRowAfterKeys(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		app := anttest.Isolate(t, openApp(t, target))
+
+		users := `[
+			{"id": 1, "name": "Ada", "email": "ada@example.com", "age": 36,
+			 "created_at": "2026-01-01 00:00:00", "updated_at": "2026-01-01 00:00:00"},
+			{"name": "Bob", "email": "bob@example.com", "age": 40,
+			 "created_at": "2026-01-01 00:00:00", "updated_at": "2026-01-01 00:00:00"}
+		]`
+
+		anttest.Load(t, app, fstest.MapFS{"users.json": {Data: []byte(users)}}, "users.json")
+
+		bob, err := app.Users.Where(ant.Eq(&Users.Email, "bob@example.com")).First(t.Context())
+		require.NoError(t, err)
+		require.Greater(t, bob.ID, int64(1))
 	})
 }
