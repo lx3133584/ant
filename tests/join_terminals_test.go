@@ -32,6 +32,55 @@ type joinTotal struct {
 	N int64
 }
 
+type crossJoinProduct struct {
+	ID        int64
+	Name      string
+	DeletedAt ant.DeletedAt
+}
+
+func (crossJoinProduct) Configure(b *ant.ModelBuilder[crossJoinProduct]) {
+	b.Table("cross_join_products")
+}
+
+func TestConformanceCrossJoinWithSoftDelete(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		timeType := "TIMESTAMP"
+
+		if target.Name == "sqlserver" {
+			timeType = "DATETIME2"
+		}
+
+		_, err := target.DB.ExecContext(ctx, `CREATE TABLE cross_join_products (
+			id INT PRIMARY KEY, name VARCHAR(50) NOT NULL, deleted_at `+timeType+` NULL
+		)`)
+		require.NoError(t, err)
+
+		_, err = target.DB.ExecContext(ctx, `INSERT INTO cross_join_products (id, name, deleted_at)
+			VALUES (1, 'mug', NULL), (2, 'tee', CURRENT_TIMESTAMP)`)
+		require.NoError(t, err)
+
+		app := openApp(t, target)
+		seedUsers(t, app, "alice", 30, "bob", 25)
+
+		join := app.Users.CrossJoin[crossJoinProduct]()
+		n, err := join.Count(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, n)
+
+		products := ant.Fields[crossJoinProduct]()
+		names := ant.Fields[authorName]()
+		project := ant.Project[authorName](join, ant.Into(&names.Name, &products.Name))
+		rows, err := project.All(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+
+		for _, row := range rows {
+			require.Equal(t, "mug", row.Name)
+		}
+	})
+}
+
 // seedJoinRows makes alice with posts a1 (published) and a2, bob with b1
 // (published), and carol with none.
 func seedJoinRows(t *testing.T, app *AppDB) {

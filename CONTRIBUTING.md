@@ -44,12 +44,13 @@ Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `chore`. Add `!`
 
 ## Running it locally
 
-You need Go 1.27 or later, Docker, `make` and [staticcheck](https://staticcheck.dev/). CI runs the same `make` targets.
+You need Go 1.27 or later, Docker, `make` and [staticcheck](https://staticcheck.dev/). CI runs the same `make` targets. It runs `make vet` first, and the other linters and the database tests only once vet passes, so run `make vet` before you push.
 
 ```sh
 make build                     # build every module
 make fmt                       # lay out the code; lint fails on anything this would change
 make lint                      # go vet, antvet, staticcheck and golangci-lint
+make vet                       # just the quick part of lint: go vet, antvet, antfmt -l
 make test                      # unit tests of every module; database tests skip
 make test-modules              # just the nested modules (tools/*, contrib/otel)
 make tidy                      # go mod tidy in every module

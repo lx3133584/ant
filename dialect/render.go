@@ -883,6 +883,12 @@ func (r *renderer) join(j qb.Join) {
 		r.need(FullJoin)
 	}
 
+	// A filtered Cartesian product is an inner join. Some dialects
+	// reject an ON clause after CROSS JOIN.
+	if j.Kind == qb.CrossJoin && len(j.On) > 0 {
+		j.Kind = qb.InnerJoin
+	}
+
 	r.write(joinWords[j.Kind])
 
 	if j.Lateral {

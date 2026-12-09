@@ -121,6 +121,22 @@ func TestBind(t *testing.T) {
 	}
 }
 
+func TestBindRepeatsNamedValuesForMarks(t *testing.T) {
+	got, bound, err := dialect.Bind(
+		sqlite.Dialect,
+		"a = @age OR b IN (@ids) OR c = @age + 1 OR d IN (@ids)",
+		[]any{sql.Named("age", 18), sql.Named("ids", []int{1, 2})},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "a = ? OR b IN (?, ?) OR c = ? + 1 OR d IN (?, ?)"
+	if wantBound := []any{18, 1, 2, 18, 1, 2}; got != want || !reflect.DeepEqual(bound, wantBound) {
+		t.Errorf("got %q %v, want %q %v", got, bound, want, wantBound)
+	}
+}
+
 func TestBindErrors(t *testing.T) {
 	age := sql.Named("age", 18)
 	for name, c := range map[string]struct {
