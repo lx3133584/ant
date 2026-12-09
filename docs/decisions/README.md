@@ -382,7 +382,7 @@ Before changing a file, read the decisions about it.
 | `dialect/dialect_test.go` | [12](012-additions-to-the-dialect-contract.md) [74](074-dialects-state-their-differences.md) |
 | `dialect/enum_cast_test.go` | [200](200-an-enum-is-cast-only-where-it-is-a-type.md) |
 | `dialect/insert_select_test.go` | [170](170-insertfrom-takes-a-conflict-clause.md) |
-| `dialect/mysql/ddl.go` | [198](198-mysql-ddl-files-run-without-a-transaction.md) |
+| `dialect/mysql/ddl.go` | [183](183-unique-not-null-column-defers-not-null-until-filled.md) [198](198-mysql-ddl-files-run-without-a-transaction.md) |
 | `dialect/mysql/inspect.go` | [198](198-mysql-ddl-files-run-without-a-transaction.md) |
 | `dialect/mysql/migrations.go` | [195](195-migrations-run-on-every-database.md) [196](196-column-types-per-database.md) |
 | `dialect/mysql/migrations_test.go` | [198](198-mysql-ddl-files-run-without-a-transaction.md) |
@@ -406,7 +406,7 @@ Before changing a file, read the decisions about it.
 | `dialect/render.go` | [36](036-derived-tables-keep-the-models-name.md) [38](038-bulk-writes.md) [39](039-global-filters-are-lazy.md) [44](044-many-to-many.md) [49](049-postgresql-first.md) [74](074-dialects-state-their-differences.md) [81](081-a-set-operations-members-keep-their-own-paging.md) [84](084-every-time-is-bound-in-utc-where-columns-keep-no-zone.md) [85](085-mysql-reads-the-table-it-writes-through-a-derived-table.md) [88](088-sql-server-recurses-with-union-all-and-a-path-of-keys.md) [91](091-an-upsert-checks-a-copys-version-on-mysql-and-mariadb.md) [95](095-in-means-eq-and-other-value-rules.md) [107](107-hot-paths-allocate-for-the-operation-not-for-each-row.md) [124](124-a-conflict-target-repeats-a-partial-indexs-predicate.md) [165](165-sql-server-orders-only-where-it-counts.md) [170](170-insertfrom-takes-a-conflict-clause.md) [189](189-copies-of-a-grouped-expression-are-one-expression.md) [190](190-arithmetic-on-integers-stays-integer.md) [200](200-an-enum-is-cast-only-where-it-is-a-type.md) |
 | `dialect/render_test.go` | [49](049-postgresql-first.md) [74](074-dialects-state-their-differences.md) |
 | `dialect/self_reads_test.go` | [38](038-bulk-writes.md) [85](085-mysql-reads-the-table-it-writes-through-a-derived-table.md) |
-| `dialect/sqlite/ddl.go` | [197](197-sqlite-rebuilds-a-table-for-what-alter-cannot-change.md) |
+| `dialect/sqlite/ddl.go` | [183](183-unique-not-null-column-defers-not-null-until-filled.md) [197](197-sqlite-rebuilds-a-table-for-what-alter-cannot-change.md) |
 | `dialect/sqlite/inspect.go` | [197](197-sqlite-rebuilds-a-table-for-what-alter-cannot-change.md) |
 | `dialect/sqlite/migrations.go` | [195](195-migrations-run-on-every-database.md) [196](196-column-types-per-database.md) |
 | `dialect/sqlite/migrations_test.go` | [197](197-sqlite-rebuilds-a-table-for-what-alter-cannot-change.md) |
@@ -414,7 +414,7 @@ Before changing a file, read the decisions about it.
 | `dialect/sqlite/runner.go` | [197](197-sqlite-rebuilds-a-table-for-what-alter-cannot-change.md) [202](202-ensuredeleted-drops-children-first-and-wipe-runs-on-one-connection.md) |
 | `dialect/sqlite/sqlite.go` | [74](074-dialects-state-their-differences.md) [76](076-one-clock-for-times-without-a-zone.md) [118](118-a-sqlite-dsn-says-whether-foreign-keys-are-on.md) [141](141-a-statement-inside-an-each-loop-on-one-connection-is-refused.md) [152](152-open-refuses-values-the-driver-cannot-take.md) [159](159-a-sqlite-dsn-names-its-lock-behavior.md) [164](164-explain-reads-each-databases-plan-statement.md) [167](167-sqlite-row-locks-in-a-transaction-that-holds-the-write-lock.md) |
 | `dialect/sqlite/sqlite_test.go` | [118](118-a-sqlite-dsn-says-whether-foreign-keys-are-on.md) [159](159-a-sqlite-dsn-names-its-lock-behavior.md) [167](167-sqlite-row-locks-in-a-transaction-that-holds-the-write-lock.md) |
-| `dialect/sqlserver/ddl.go` | [199](199-sql-server-defaults-dependents-and-identity.md) |
+| `dialect/sqlserver/ddl.go` | [183](183-unique-not-null-column-defers-not-null-until-filled.md) [199](199-sql-server-defaults-dependents-and-identity.md) |
 | `dialect/sqlserver/inspect.go` | [199](199-sql-server-defaults-dependents-and-identity.md) |
 | `dialect/sqlserver/migrations.go` | [195](195-migrations-run-on-every-database.md) [196](196-column-types-per-database.md) |
 | `dialect/sqlserver/migrations_test.go` | [199](199-sql-server-defaults-dependents-and-identity.md) |
