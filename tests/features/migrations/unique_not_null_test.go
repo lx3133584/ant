@@ -78,6 +78,7 @@ func TestNewUniqueNotNullColumnOnRows(t *testing.T) {
 		// NULL. Assert on the warning comment line itself: loose substrings like
 		// "UPDATE" or "unique" also match the SQL statements (#369 review).
 		var warningLine string
+
 		for _, line := range strings.Split(text, "\n") {
 			if strings.Contains(line, "need distinct values for the unique column") {
 				warningLine = line
@@ -171,8 +172,12 @@ func TestNewUniqueUUIDNotNullColumnOnRows(t *testing.T) {
 
 		// The uuid column keeps its per-row generator backfill instead of the
 		// nullable-defer shape, so existing rows receive distinct UUIDs.
-		require.Contains(t, text,
-			`ALTER TABLE "unique_uuids" ADD COLUMN "uuid" uuid NOT NULL DEFAULT gen_random_uuid()`)
+		require.Contains(
+			t,
+			text,
+			`ALTER TABLE "unique_uuids" ADD COLUMN "uuid" uuid NOT NULL DEFAULT gen_random_uuid()`,
+		)
+
 		require.NotContains(t, text, "need distinct values for the unique column")
 
 		// The generated migration applies to the two existing rows and the
