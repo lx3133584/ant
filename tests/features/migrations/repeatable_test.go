@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 // Files in code/ run after every versioned migration, and again when they change.
 // They suit whatever can be recreated, such as views and functions.
 func TestRepeatable(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
+	eachPostgres(t, func(t *testing.T, p *project) {
 		p.write("versions/0001_accounts.up.sql", "CREATE TABLE accounts (id int, active boolean);")
 
 		p.write(
@@ -74,7 +75,7 @@ func TestRepeatableAfterVersioned(t *testing.T) {
 
 		p.write(
 			"code/item_names.sql",
-			"CREATE OR REPLACE VIEW item_names AS SELECT id, name FROM items;",
+			p.view("item_names", "SELECT id, name FROM items"),
 		)
 
 		must[V1DB](p, "up")
@@ -82,7 +83,7 @@ func TestRepeatableAfterVersioned(t *testing.T) {
 		t.Run("a migration that drops the view gets it back", func(t *testing.T) {
 			p.write(
 				"versions/0002_name_length.up.sql",
-				"DROP VIEW IF EXISTS item_names;\nALTER TABLE items ALTER COLUMN name TYPE varchar(100);",
+				"DROP VIEW IF EXISTS item_names;\nCREATE TABLE extras (id int);",
 			)
 
 			require.Contains(t, must[V1DB](p, "up", "--dry-run"), "-- item_names.sql")
@@ -122,14 +123,22 @@ func TestRepeatableAfterVersioned(t *testing.T) {
 // Seed data is a good fit for code/: idempotent SQL that reruns when edited.
 func TestSeedAsRepeatableSQL(t *testing.T) {
 	each(t, func(t *testing.T, p *project) {
-		p.write("versions/0001_roles.up.sql", "CREATE TABLE roles (name text PRIMARY KEY);")
-		p.write("code/seed_roles.sql", "INSERT INTO roles VALUES ('admin') ON CONFLICT DO NOTHING;")
+		// Each database skips a row it has its own way.
+		seed := "INSERT INTO roles VALUES %s ON CONFLICT DO NOTHING;"
+
+		switch p.target.Name {
+		case "mysql", "mariadb":
+			seed = "INSERT IGNORE INTO roles VALUES %s;"
+		case "sqlserver":
+			seed = "INSERT INTO roles SELECT name FROM (VALUES %s) AS v (name) " +
+				"WHERE name NOT IN (SELECT name FROM roles);"
+		}
+
+		p.write("versions/0001_roles.up.sql", "CREATE TABLE roles (name varchar(50) PRIMARY KEY);")
+		p.write("code/seed_roles.sql", fmt.Sprintf(seed, "('admin')"))
 		must[V1DB](p, "up")
 
-		p.write(
-			"code/seed_roles.sql",
-			"INSERT INTO roles VALUES ('admin'), ('editor') ON CONFLICT DO NOTHING;",
-		)
+		p.write("code/seed_roles.sql", fmt.Sprintf(seed, "('admin'), ('editor')"))
 
 		must[V1DB](p, "up")
 		require.Equal(t, 2, scalar[int](p, "SELECT count(*) FROM roles"))

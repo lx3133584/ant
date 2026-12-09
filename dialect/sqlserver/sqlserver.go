@@ -47,6 +47,8 @@ var syntax = dialect.Syntax{
 	MaxParameters:      2000, // 2100, less what the driver's sp_executesql call uses
 	NoArrayParams:      true,
 	PlainValues:        true,
+	UntypedValues:      true,
+	NoEnumTypes:        true,
 }
 
 func (impl) Name() string       { return "sqlserver" }

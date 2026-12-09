@@ -8,6 +8,7 @@ import (
 	"github.com/skudra-go/ant"
 	"github.com/skudra-go/ant/dialect/postgres"
 	"github.com/skudra-go/ant/migrate"
+	"github.com/skudra-go/ant/schema"
 )
 
 // diff compares the structs with the snapshot, and writes the difference as SQL.
@@ -24,7 +25,7 @@ func TestDiff(t *testing.T) {
 			require.Contains(
 				t,
 				p.read("versions/0001_create_accounts.up.sql"),
-				`CREATE TABLE "accounts"`,
+				p.quoted(`CREATE TABLE "accounts"`),
 			)
 
 			require.True(t, p.exists("versions/schema.snapshot.json"))
@@ -38,9 +39,17 @@ func TestDiff(t *testing.T) {
 		t.Run("a change writes only the difference", func(t *testing.T) {
 			must[V2DB](p, "diff", "add_bio_and_age")
 			text := p.read("versions/0002_add_bio_and_age.up.sql")
-			require.Contains(t, text, `ALTER TABLE "accounts" ADD COLUMN "bio" text;`)
-			require.NotContains(t, text, "CREATE TABLE")
+			require.Contains(t, text, p.quoted(`"bio"`))
+
+			if p.postgres() {
+				require.Contains(t, text, `ALTER TABLE "accounts" ADD COLUMN "bio" text;`)
+				require.NotContains(t, text, "CREATE TABLE")
+			}
 		})
+
+		if !p.postgres() {
+			return // SQLite's rebuild is in sqlite_test.go
+		}
 
 		t.Run("a new NOT NULL column fills existing rows with its zero value", func(t *testing.T) {
 			text := p.read("versions/0002_add_bio_and_age.up.sql")
@@ -56,6 +65,19 @@ func TestDiff(t *testing.T) {
 	})
 }
 
+// renameColumn is the statement, with its semicolon, that renames a column on
+// the project's database.
+func renameColumn(p *project, table, from, to string) string {
+	p.t.Helper()
+
+	out, err := p.migrations().Statements(
+		schema.RenameColumn{Table: schema.Ref{Name: table}, From: from, To: to},
+	)
+	require.NoError(p.t, err)
+
+	return out[0] + ";"
+}
+
 // A new name is a drop and an add, and only a person knows which was meant. So
 // diff warns and shows the rename to use, and --rename generates it.
 func TestRenames(t *testing.T) {
@@ -67,13 +89,11 @@ func TestRenames(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, out, "column accounts.name was removed and display_name was added")
 
-			require.Contains(
-				t,
-				out,
-				`--   ALTER TABLE "accounts" RENAME COLUMN "name" TO "display_name";`,
-			)
+			require.Contains(t, out, "--   "+renameColumn(p, "accounts", "name", "display_name"))
 
-			require.Contains(t, out, `ALTER TABLE "accounts" DROP COLUMN "name";`)
+			if p.postgres() {
+				require.Contains(t, out, `ALTER TABLE "accounts" DROP COLUMN "name";`)
+			}
 		})
 
 		t.Run("--dry-run wrote nothing", func(t *testing.T) {
@@ -83,11 +103,7 @@ func TestRenames(t *testing.T) {
 		t.Run("--rename keeps the data", func(t *testing.T) {
 			must[V3DB](p, "diff", "rename_name", "--rename", "accounts.name=display_name")
 			text := p.read("versions/0002_rename_name.up.sql")
-			require.Contains(
-				t,
-				text,
-				`ALTER TABLE "accounts" RENAME COLUMN "name" TO "display_name";`,
-			)
+			require.Contains(t, text, renameColumn(p, "accounts", "name", "display_name"))
 
 			require.NotContains(t, text, "DROP COLUMN")
 		})
@@ -132,7 +148,7 @@ type Listing2DB struct {
 // An enum value with a new name is a hint as well, and --rename enum.value=new
 // renames it in place, so the rows that hold it read the new name (#189).
 func TestRenameAnEnumValue(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
+	eachPostgres(t, func(t *testing.T, p *project) {
 		ctx := t.Context()
 
 		must[ListingDB](p, "diff", "start")
@@ -205,7 +221,7 @@ func TestDiffStoresTheSnapshotInOrder(t *testing.T) {
 		must[V3DB](p, "diff", "start")
 		first := p.read("versions/schema.snapshot.json")
 		require.Contains(t, first, `"latest": "0001_start"`)
-		require.Contains(t, first, `"dialect": "postgres"`)
+		require.Contains(t, first, `"dialect": "`+p.target.Name+`"`)
 
 		schema, err := ant.SchemaOf[V3DB](postgres.Dialect)
 		require.NoError(t, err)

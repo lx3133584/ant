@@ -16,7 +16,7 @@ import (
 
 // tool runs the commands that need no database.
 type tool struct {
-	d          schema.Dialect
+	d          *schema.Dialect
 	config     Config
 	source     Source
 	registered []Migration
@@ -45,11 +45,11 @@ func (t *tool) snapshot(ctx context.Context) (*schema.Schema, error) {
 		return nil, err
 	}
 
-	if s != nil && s.Dialect != "" && s.Dialect != t.d.Name() {
+	if s != nil && s.Dialect != "" && s.Dialect != t.d.Name {
 		return nil, fmt.Errorf(
 			"ant: snapshot is for %s and this is %s: set Config.PerDialect to keep them apart",
 			s.Dialect,
-			t.d.Name(),
+			t.d.Name,
 		)
 	}
 
@@ -143,6 +143,10 @@ func (t *tool) diff(ctx context.Context, name string, renames []string, empty, d
 		return err
 	}
 
+	if done, err := t.nothingToRun(ctx, store, c, plan, target, dry); done || err != nil {
+		return err
+	}
+
 	text, err := t.config.Render(plan, t.d)
 	if err != nil {
 		return err
@@ -191,6 +195,52 @@ func (t *tool) diff(ctx context.Context, name string, renames []string, empty, d
 	t.say("Review it, then apply it with: up")
 
 	return nil
+}
+
+// nothingToRun moves the snapshot alone, and reports true, for a plan whose
+// changes the database has no statement for, as SQLite has none for a comment
+// or a constraint's name: a file with no statement is one up refuses. A change
+// with a warning still gets its file, for a person to write what it needs.
+func (t *tool) nothingToRun(
+	ctx context.Context,
+	store Store,
+	c *catalog,
+	plan *schema.Plan,
+	target *schema.Schema,
+	dry bool,
+) (bool, error) {
+	if len(plan.Hints) > 0 || len(plan.Warnings()) > 0 {
+		return false, nil
+	}
+
+	statements, err := schema.Statements(t.d, plan)
+	if err != nil || len(statements) > 0 {
+		return false, err
+	}
+
+	t.say(
+		"No migration: %s has nothing to run for these changes, so only the snapshot records them:",
+		t.d.Name,
+	)
+
+	for _, change := range plan.Changes {
+		t.say("  %s", change)
+	}
+
+	if dry {
+		return true, nil
+	}
+
+	if last := c.lastFile(); last != nil {
+		target.Latest = last.ID()
+	}
+
+	data, err := target.Encode()
+	if err != nil {
+		return true, err
+	}
+
+	return true, store.SaveSnapshot(ctx, data)
 }
 
 // resolveHints asks about each possible rename, when someone is there to answer.
@@ -268,7 +318,7 @@ func (t *tool) writeEmpty(
 	}
 
 	if old == nil {
-		old = &schema.Schema{Format: schema.Format, Dialect: t.d.Name()}
+		old = &schema.Schema{Format: schema.Format, Dialect: t.d.Name}
 	}
 
 	old.Latest = m.ID()
@@ -407,7 +457,7 @@ func (t *tool) adopt(ctx context.Context, file, name string) error {
 // pg_dump writes each on a line of its own. Only a line that is a whole
 // statement of the script goes, so one inside a function's body stays. It
 // returns how many it removed.
-func withoutRoles(d schema.Dialect, text string) (string, int) {
+func withoutRoles(d *schema.Dialect, text string) (string, int) {
 	names := func(statement string) bool {
 		upper := strings.ToUpper(statement)
 
@@ -419,7 +469,7 @@ func withoutRoles(d schema.Dialect, text string) (string, int) {
 
 	roles := map[string]bool{}
 
-	for _, statement := range d.Split(text) {
+	for _, statement := range d.Runner.Split(d, text) {
 		// Split keeps the comments before a statement with it.
 		lines := strings.Split(statement, "\n")
 		last := strings.TrimSpace(lines[len(lines)-1])
@@ -665,6 +715,10 @@ func (t *tool) squash(ctx context.Context, name string, keep bool) error {
 		// A directive only counts at the top, so one from inside moves up.
 		if slices.ContainsFunc(c.versioned, func(m Migration) bool { return m.noTransaction }) {
 			body.WriteString(schema.NoTransaction + "\n\n")
+		}
+
+		if slices.ContainsFunc(c.versioned, func(m Migration) bool { return m.deferForeignKeys }) {
+			body.WriteString(schema.DeferForeignKeys + "\n\n")
 		}
 
 		for _, m := range c.versioned {

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/internal/meta"
 	"github.com/skudra-go/ant/qb"
 	"github.com/skudra-go/ant/schema"
@@ -235,9 +236,13 @@ func Values[T any](h Handle, rows ...T) *Query[T] {
 
 		return q
 	}
-	// Casts tell PostgreSQL what a bound value is. A dialect with no column types
-	// takes that from the values.
-	d, err := schema.Of(s.dialect)
+	// Casts tell PostgreSQL what a bound value is. A dialect with no column
+	// types, or one that says it needs no casts, takes that from the values.
+	d, err := migrationsOf(s.dialect, s.settings)
+	if err == nil && (d.Types == nil || dialect.SyntaxOf(s.dialect).UntypedValues) {
+		err = schema.ErrUnsupported
+	}
+
 	if err != nil && !errors.Is(err, schema.ErrUnsupported) {
 		q.fail(err)
 
@@ -247,6 +252,9 @@ func Values[T any](h Handle, rows ...T) *Query[T] {
 	model := q.model()
 	fields := model.Stored()
 	types := make([]string, len(fields))
+	// enums marks the casts to an enum's own type, which the renderer quotes,
+	// or leaves off where the database holds an enum in a plain column.
+	enums := make([]bool, len(fields))
 	values := &qb.Values{}
 
 	for i, f := range fields {
@@ -255,6 +263,7 @@ func Values[T any](h Handle, rows ...T) *Query[T] {
 		if err == nil {
 			valueType, _ := columnValue(f.Type)
 			types[i] = columnTypeFor(d, valueType, f.Storage)
+			enums[i] = f.Storage.Enum != nil && types[i] == f.Storage.Enum.Name
 		}
 	}
 
@@ -265,7 +274,7 @@ func Values[T any](h Handle, rows ...T) *Query[T] {
 			var cell qb.Expr = fieldParam(f, f.Value(unsafe.Pointer(&rows[r])).Interface())
 
 			if types[i] != "" {
-				cell = qb.Cast{Value: cell, Type: types[i]}
+				cell = qb.Cast{Value: cell, Type: types[i], Enum: enums[i]}
 			}
 
 			row[i] = cell

@@ -97,6 +97,10 @@ type Syntax struct {
 	// ValuesUnion writes a VALUES source as SELECTs joined by UNION ALL, for a
 	// database that cannot name its columns.
 	ValuesUnion bool
+	// UntypedValues leaves the casts off the bound values of a VALUES source,
+	// for a database that takes their types from the values. PostgreSQL needs a
+	// cast to the column's type on each, or it reads them as text.
+	UntypedValues bool
 	// WrapLimitedIn puts a derived table around a subquery with a LIMIT or an
 	// OFFSET inside IN, for a database that refuses it directly.
 	WrapLimitedIn bool
@@ -157,6 +161,10 @@ type Syntax struct {
 	// for a database that takes no array as a parameter. Otherwise such a list
 	// of plain values of one type is bound as one array, = ANY(?).
 	NoArrayParams bool
+	// NoEnumTypes leaves off a cast to an enum type, for a database that holds
+	// an enum in a column type of its own, as MySQL's ENUM, or as a string with
+	// a check, so a value assigns to the column as it is.
+	NoEnumTypes bool
 }
 
 // Lacks reports whether the database is missing f.

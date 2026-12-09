@@ -3,13 +3,18 @@ package migrations
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/skudra-go/ant"
+	"github.com/skudra-go/ant/internal/testdb"
 	"github.com/skudra-go/ant/migrate"
 	"github.com/skudra-go/ant/schema"
 	"github.com/skudra-go/ant/tests/features/fixture"
@@ -104,13 +109,34 @@ type project struct {
 	config migrate.Config
 }
 
-// each gives fn an empty database and migrations folder.
+// each gives fn an empty database and migrations folder, on each database in
+// ANT_TEST_DATABASES.
 func each(t *testing.T, fn func(t *testing.T, p *project)) {
 	t.Helper()
 
-	fixture.Each(t, func(t *testing.T, target fixture.Target) {
-		_, err := target.DB.ExecContext(t.Context(), "DROP TABLE posts; DROP TABLE users")
+	eachOf(t, nil, fn)
+}
+
+// eachOf is each on the named databases.
+func eachOf(t *testing.T, databases []string, fn func(t *testing.T, p *project)) {
+	t.Helper()
+
+	testdb.ForOnly(t, databases, func(t *testing.T, target fixture.Target) {
+		m, err := schema.Of(target.Dialect)
 		require.NoError(t, err)
+
+		for _, table := range []string{"posts", "users"} {
+			statements, err := m.Statements(
+				schema.DropTable{Table: schema.Ref{Name: table}, IfExists: true},
+			)
+			require.NoError(t, err)
+
+			for _, statement := range statements {
+				_, err := target.DB.ExecContext(t.Context(), statement)
+				require.NoError(t, err)
+			}
+		}
+
 		dir := t.TempDir()
 		fn(t, &project{
 			t:      t,
@@ -119,6 +145,19 @@ func each(t *testing.T, fn func(t *testing.T, p *project)) {
 			config: migrate.Config{Dir: dir, DSN: target.DSN},
 		})
 	})
+}
+
+// guarding are the databases that can write a script that runs each migration
+// only once, as their SQL has an IF outside a routine.
+var guarding = []string{"postgres", "sqlserver"}
+
+// eachPostgres is each on PostgreSQL alone, for what only PostgreSQL has, such
+// as enum types, sequences, partitions and schemas, or for a test that reads
+// PostgreSQL's catalog.
+func eachPostgres(t *testing.T, fn func(t *testing.T, p *project)) {
+	t.Helper()
+
+	eachOf(t, []string{"postgres"}, fn)
 }
 
 // run runs a command as the CLI would, and returns what it printed.
@@ -184,29 +223,103 @@ func scalar[V any](p *project, query string, args ...any) V {
 	return out
 }
 
-// columns returns a table's columns.
+// columns returns a table's columns, or none for a table that is not there.
 func (p *project) columns(table string) []string {
 	p.t.Helper()
 
-	rows, err := p.target.DB.QueryContext(
+	m := p.migrations()
+
+	out, _, err := m.Inspector.RelationColumns(
 		p.t.Context(),
-		"SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position",
-		table,
+		m,
+		p.target.DB,
+		schema.Ref{Name: table},
 	)
 	require.NoError(p.t, err)
 
-	defer rows.Close()
+	return out
+}
 
-	var out []string
+// migrations returns the migration support of the project's database.
+func (p *project) migrations() *schema.Dialect {
+	p.t.Helper()
 
-	for rows.Next() {
-		var name string
-		require.NoError(p.t, rows.Scan(&name))
-		out = append(out, name)
+	m, err := schema.Of(p.target.Dialect)
+	require.NoError(p.t, err)
+
+	return m
+}
+
+// postgres reports whether the project runs on PostgreSQL, for checks of the
+// SQL that PostgreSQL's DDL writes. Each other database's SQL is checked in a
+// file of its own, such as sqlite_test.go.
+func (p *project) postgres() bool { return p.target.Name == "postgres" }
+
+// view returns a script that makes a view, or makes it again, in the words of
+// the project's database, as a file in code/ needs.
+func (p *project) view(name, query string) string {
+	switch p.target.Name {
+	case "postgres", "mysql", "mariadb":
+		return "CREATE OR REPLACE VIEW " + name + " AS " + query + ";"
+	case "sqlserver":
+		return "CREATE OR ALTER VIEW " + name + " AS " + query + ";"
 	}
+
+	return "DROP VIEW IF EXISTS " + name + ";\nCREATE VIEW " + name + " AS " + query + ";"
+}
+
+// begin is the statement that starts a transaction: BEGIN alone starts a block
+// in T-SQL.
+func (p *project) begin() string {
+	if p.target.Name == "sqlserver" {
+		return "BEGIN TRANSACTION;"
+	}
+
+	return "BEGIN;"
+}
+
+// rollsBack reports whether a failed file that changes tables leaves nothing
+// of itself behind, as on a database whose DDL runs in a transaction. MySQL
+// and MariaDB commit each such statement as they run it: mysql_test.go shows
+// what a failure leaves there, and how repair goes on from it.
+func (p *project) rollsBack() bool {
+	d := p.migrations()
+
+	return !d.Runner.ImplicitCommit(d, "CREATE TABLE t (id int)")
+}
+
+// failedAt is how up reports a file that failed at line n.
+func (p *project) failedAt(n int) string {
+	if p.rollsBack() {
+		return fmt.Sprintf("failed and was rolled back, at line %d", n)
+	}
+
+	return fmt.Sprintf("failed partway, outside a transaction, at line %d", n)
+}
+
+// columnType is the column type the project's database gives a T.
+func columnType[T any](p *project) string {
+	d := p.migrations()
+
+	out, ok := d.Types.ColumnType(d, reflect.TypeFor[T](), schema.Facets{})
+	require.True(p.t, ok)
 
 	return out
 }
+
+// quoted returns SQL written with PostgreSQL's quotes with the database's own,
+// for a test that looks for a statement every database writes alike.
+func (p *project) quoted(sql string) string {
+	return identifier.ReplaceAllStringFunc(sql, func(name string) string {
+		return p.migrations().Quote(strings.ReplaceAll(name[1:len(name)-1], `""`, `"`))
+	})
+}
+
+var identifier = regexp.MustCompile(`"(?:[^"]|"")*"`)
+
+// literal writes a value as the project's database reads it, such as true,
+// which SQL Server spells 1.
+func (p *project) literal(value any) string { return p.migrations().Literal(value) }
 
 // open returns an ant context on the project's database.
 func open[DB any](p *project) *DB {
@@ -251,7 +364,7 @@ func listFiles(p *project, folder string) []string {
 	return out
 }
 
-func renderWithBanner(plan *schema.Plan, d schema.Dialect) (string, error) {
+func renderWithBanner(plan *schema.Plan, d *schema.Dialect) (string, error) {
 	text, err := schema.Script(d, plan)
 
 	return "-- Reviewed by: \n" + text, err

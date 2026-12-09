@@ -27,7 +27,7 @@ func init() {
 // script exports everything as one file, for a database ant cannot reach. It can
 // run any number of times, and shares its record with up.
 func TestIdempotentScript(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
+	eachPostgres(t, func(t *testing.T, p *project) {
 		must[V1DB](p, "diff", "create_accounts")
 
 		p.write(
@@ -61,8 +61,9 @@ func TestIdempotentScript(t *testing.T) {
 }
 
 // A migration that needs to run outside a transaction cannot sit in a DO block.
+// SQLite and MySQL write no guarded script at all: see their own files.
 func TestScriptRefusesNoTransaction(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
+	eachOf(t, guarding, func(t *testing.T, p *project) {
 		p.write("versions/0001_index.up.sql", "-- ant:no-transaction\nSELECT 1;")
 		_, err := run[V1DB](p, "script")
 		require.ErrorIs(t, err, migrate.ErrBadMigration)
@@ -74,7 +75,7 @@ func TestScriptRefusesNoTransaction(t *testing.T) {
 // on past it would apply later migrations first, and up would then refuse the
 // Go one as older than an applied one (#183).
 func TestScriptStopsBeforeAGoMigration(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
+	eachPostgres(t, func(t *testing.T, p *project) {
 		p.write(
 			"versions/0001_init.up.sql",
 			"CREATE TABLE accounts (id bigint PRIMARY KEY, name text, email text UNIQUE);",
@@ -115,7 +116,7 @@ func TestScriptStopsBeforeAGoMigration(t *testing.T) {
 // After the last versioned migration, a Go one leaves only the repeatable
 // files, which up --to skips, so script says to run up (#183).
 func TestScriptStopsBeforeTheLastGoMigration(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
+	eachPostgres(t, func(t *testing.T, p *project) {
 		p.write(
 			"versions/0001_init.up.sql",
 			"CREATE TABLE accounts (id bigint PRIMARY KEY, name text, email text UNIQUE);",
@@ -140,7 +141,7 @@ func TestScriptStopsBeforeTheLastGoMigration(t *testing.T) {
 // is among the migrations to write, so --from gets past one applied long ago
 // (#183).
 func TestScriptFromAVersion(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
+	eachPostgres(t, func(t *testing.T, p *project) {
 		must[V1DB](p, "diff", "create_accounts")
 
 		p.write(
@@ -165,7 +166,7 @@ func TestScriptFromAVersion(t *testing.T) {
 		t.Run("plain", func(t *testing.T) {
 			plain := must[V1DB](p, "script", "--plain", "--from", "3")
 			require.NotContains(t, plain, "0002_email_idx")
-			require.NotContains(t, plain, `CREATE TABLE "accounts"`)
+			require.NotContains(t, plain, p.quoted(`CREATE TABLE "accounts"`))
 			require.Contains(t, plain, "0003_note")
 		})
 
@@ -182,7 +183,7 @@ func TestPlainScript(t *testing.T) {
 	each(t, func(t *testing.T, p *project) {
 		must[V1DB](p, "diff", "start")
 		text := must[V1DB](p, "script", "--plain")
-		require.Contains(t, text, `CREATE TABLE "accounts"`)
+		require.Contains(t, text, p.quoted(`CREATE TABLE "accounts"`))
 		require.NotContains(t, text, "ant_migrations")
 		p.sql(text)
 		require.NotEmpty(t, p.columns("accounts"))
@@ -193,7 +194,7 @@ func TestPlainScript(t *testing.T) {
 func TestSchemaDump(t *testing.T) {
 	each(t, func(t *testing.T, p *project) {
 		p.config.DSN = ""
-		require.Contains(t, must[V3DB](p, "schema-dump"), `CREATE TABLE "notes"`)
+		require.Contains(t, must[V3DB](p, "schema-dump"), p.quoted(`CREATE TABLE "notes"`))
 
 		t.Run("--snapshot uses the snapshot", func(t *testing.T) {
 			_, err := run[V3DB](p, "schema-dump", "--snapshot")
@@ -211,7 +212,7 @@ func TestInspect(t *testing.T) {
 		p.config.DSN = ""
 		out := must[V3DB](p, "inspect")
 		require.Contains(t, out, "accounts")
-		require.Contains(t, out, "display_name text NOT NULL")
+		require.Contains(t, out, "display_name "+columnType[string](p)+" NOT NULL")
 		require.Contains(t, out, "foreign key (account_id) to accounts (id)")
 
 		t.Run("one table", func(t *testing.T) {
@@ -228,9 +229,14 @@ func TestDBShow(t *testing.T) {
 		must[V1DB](p, "diff", "start")
 		must[V1DB](p, "up")
 		out := must[V1DB](p, "db-show")
-		require.Contains(t, out, "on postgres")
+		require.Contains(t, out, "on "+p.target.Name)
 		require.Contains(t, out, "accounts")
 		require.NotContains(t, out, "MATERIALIZED VIEW", "there is none")
+		require.NotContains(t, out, "ant_migration_lock", "the lock is not the application's")
+
+		if !p.postgres() {
+			return
+		}
 
 		t.Run("materialized views follow the tables", func(t *testing.T) {
 			p.sql("CREATE MATERIALIZED VIEW account_names AS SELECT name FROM accounts")

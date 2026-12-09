@@ -209,7 +209,7 @@ func (e *engine) reset(
 	schemas []string,
 	confirm func(database string) error,
 ) error {
-	database, err := e.d.Database(ctx, e.pool)
+	database, err := e.d.Runner.Database(ctx, e.d, e.pool)
 	if err != nil {
 		return err
 	}
@@ -224,7 +224,12 @@ func (e *engine) reset(
 			wiped = append(wiped, e.history.schema)
 		}
 
-		for _, statement := range e.d.Wipe(wiped) {
+		statements, err := e.d.Runner.Wipe(ctx, e.d, conn, wiped)
+		if err != nil {
+			return fmt.Errorf("ant: reset: %w", err)
+		}
+
+		for _, statement := range statements {
 			if _, err := conn.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("ant: reset: %w", err)
 			}
@@ -320,6 +325,10 @@ func (e *engine) drift(
 	source string,
 	showSQL bool,
 ) error {
+	if err := e.d.Need("drift", schema.PartInspector); err != nil {
+		return err
+	}
+
 	// Adopting a database runs drift before the first migration exists, so a
 	// versions folder that is not there yet has nothing pending.
 	entries, err := e.statusFrom(ctx, creating{e.source})
@@ -347,12 +356,12 @@ func (e *engine) drift(
 		return err
 	}
 
-	canonical, err := e.d.Canonical(ctx, conn, target)
+	canonical, err := e.d.Inspector.Canonical(ctx, e.d, conn, target)
 	if err != nil {
 		return err
 	}
 
-	live, err := e.d.Inspect(ctx, conn, target.Schemas)
+	live, err := e.d.Inspector.Inspect(ctx, e.d, conn, target.Schemas)
 	if err != nil {
 		return err
 	}
@@ -377,7 +386,7 @@ func (e *engine) drift(
 		return err
 	}
 
-	reconcile(e.d, pruned, expected)
+	schema.Reconcile(e.d, pruned, expected)
 
 	plan, err := schema.Diff(pruned, expected)
 	if err != nil {
@@ -465,11 +474,6 @@ func (e *engine) viewChanges(
 	conn *sql.Conn,
 	target *schema.Schema,
 ) ([]string, error) {
-	d, ok := e.d.(schema.RelationColumns)
-	if !ok {
-		return nil, nil
-	}
-
 	kept, err := prune(target, e.config.Ignore)
 	if err != nil {
 		return nil, err
@@ -489,7 +493,7 @@ func (e *engine) viewChanges(
 			for _, c := range t.Columns {
 				columns = append(columns, c.Name)
 			}
-		} else if columns, found, err = d.RelationColumns(ctx, conn, v.Ref()); err != nil {
+		} else if columns, found, err = e.d.Inspector.RelationColumns(ctx, e.d, conn, v.Ref()); err != nil {
 			return nil, err
 		}
 
@@ -516,17 +520,12 @@ func (e *engine) externalTypes(
 	conn *sql.Conn,
 	target *schema.Schema,
 ) ([]schema.ExternalType, error) {
-	d, ok := e.d.(schema.ExternalTypes)
-	if !ok {
-		return nil, nil
-	}
-
 	kept, err := prune(target, e.config.Ignore)
 	if err != nil {
 		return nil, err
 	}
 
-	return d.ExternalTypes(ctx, conn, kept)
+	return e.d.Inspector.ExternalTypes(ctx, e.d, conn, kept)
 }
 
 // sayExternal names the types the models use and do not create. The database
@@ -588,64 +587,6 @@ func serialSequenceChanges(live, expected *schema.Schema) []string {
 	}
 
 	return changes
-}
-
-// reconcile makes live use expected's text wherever the two mean the same, so
-// that Diff, which compares text, sees no change.
-func reconcile(d schema.Dialect, live, expected *schema.Schema) {
-	// A type or sequence no model declares may be in use through a raw column
-	// type, so only those the models know about are compared.
-	live.Enums = slices.DeleteFunc(
-		live.Enums,
-		func(e *schema.Enum) bool { return expected.Enum(e.Name) == nil },
-	)
-
-	live.Sequences = slices.DeleteFunc(
-		live.Sequences,
-		func(q *schema.Sequence) bool { return expected.Sequence(q.Name) == nil },
-	)
-
-	same := func(have *string, want string) {
-		if *have != want && d.SameExpression(*have, want) {
-			*have = want
-		}
-	}
-
-	for _, t := range expected.Tables {
-		other := live.Table(t.Ref())
-		if other == nil {
-			continue
-		}
-
-		for _, c := range t.Columns {
-			if column := other.Column(c.Name); column != nil {
-				same(&column.Default, c.Default)
-				same(&column.Generated, c.Generated)
-			}
-		}
-
-		for _, check := range t.Checks {
-			for _, have := range other.Checks {
-				if have.Name == check.Name {
-					same(&have.Expr, check.Expr)
-				}
-			}
-		}
-
-		for _, index := range t.Indexes {
-			for _, have := range other.Indexes {
-				if have.Name != index.Name || len(have.Parts) != len(index.Parts) {
-					continue
-				}
-
-				same(&have.Where, index.Where)
-
-				for i := range index.Parts {
-					same(&have.Parts[i].Expr, index.Parts[i].Expr)
-				}
-			}
-		}
-	}
 }
 
 // prune removes ignored tables and objects from a copy of s.
@@ -718,7 +659,7 @@ func prune(s *schema.Schema, patterns []string) (*schema.Schema, error) {
 // applied one (#183). With from, the versioned migrations before that version
 // are left out, as applied.
 func script(
-	d schema.Dialect,
+	d *schema.Dialect,
 	h history,
 	c *catalog,
 	plain bool,
@@ -753,6 +694,12 @@ func script(
 		return b.String(), nil
 	}
 
+	// A database that cannot guard a statement at all says so first, before
+	// any file is found that it could not guard either.
+	if _, err := d.Runner.Guarded(d, "1 = 1"); err != nil {
+		return "", err
+	}
+
 	b.WriteString(
 		"-- Written by ant. Safe to run more than once: each block checks the history table first.\n\n",
 	)
@@ -762,7 +709,7 @@ func script(
 		return "", err
 	}
 
-	statements, err := d.EnsureTable(t)
+	statements, err := ensureTable(d, t)
 	if err != nil {
 		return "", err
 	}
@@ -799,12 +746,19 @@ func script(
 		}
 
 		condition := fmt.Sprintf(
-			"NOT EXISTS (SELECT 1 FROM %s WHERE kind = %s AND version = %s AND success)",
+			"NOT EXISTS (SELECT 1 FROM %s WHERE kind = %s AND version = %s AND success = %s)",
 			h.name(),
-			literal(string(Versioned)),
-			literal(m.key()),
+			d.Literal(string(Versioned)),
+			d.Literal(m.key()),
+			d.Literal(true),
 		)
-		fmt.Fprintf(&b, "-- %s\n%s;\n\n", m.ID(), d.Guarded(condition, m.SQL, h.insertScript(m)))
+
+		guarded, err := d.Runner.Guarded(d, condition, m.SQL, h.insertScript(m))
+		if err != nil {
+			return "", err
+		}
+
+		fmt.Fprintf(&b, "-- %s\n%s;\n\n", m.ID(), guarded)
 	}
 
 	for _, m := range c.repeatable {
@@ -815,23 +769,24 @@ func script(
 		condition := fmt.Sprintf(
 			"NOT EXISTS (SELECT 1 FROM %s WHERE kind = %s AND version = %s AND checksum = %s)",
 			h.name(),
-			literal(string(Repeatable)),
-			literal(m.key()),
-			literal(m.Checksum()),
+			d.Literal(string(Repeatable)),
+			d.Literal(m.key()),
+			d.Literal(m.Checksum()),
 		)
 
 		clear := fmt.Sprintf(
 			"DELETE FROM %s WHERE kind = %s AND version = %s",
 			h.name(),
-			literal(string(Repeatable)),
-			literal(m.key()),
+			d.Literal(string(Repeatable)),
+			d.Literal(m.key()),
 		)
-		fmt.Fprintf(
-			&b,
-			"-- %s\n%s;\n\n",
-			m.ID(),
-			d.Guarded(condition, m.SQL, clear, h.insertScript(m)),
-		)
+
+		guarded, err := d.Runner.Guarded(d, condition, m.SQL, clear, h.insertScript(m))
+		if err != nil {
+			return "", err
+		}
+
+		fmt.Fprintf(&b, "-- %s\n%s;\n\n", m.ID(), guarded)
 	}
 
 	return b.String(), nil
