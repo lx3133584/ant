@@ -575,9 +575,10 @@ func comment(d *schema.Dialect, table schema.Ref, column, text string) string {
 func (p parts) addColumn(d *schema.Dialect, c schema.AddColumn) []string {
 	add := "ALTER TABLE " + d.Table(c.Table) + " ADD "
 
-	if c.References != nil {
+	if c.References != nil || c.DeferNotNull {
 		// Added NULL, for the rows to be filled, then made NOT NULL: see the
-		// change.
+		// change. A unique column whose zero default would duplicate every
+		// existing row takes the same shape (#304).
 		open := *c.Column
 		open.Nullable = true
 

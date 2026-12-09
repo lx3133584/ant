@@ -225,9 +225,10 @@ func (p parts) Statements(d *schema.Dialect, change schema.Change) ([]string, er
 			),
 		}, nil
 	case schema.AddColumn:
-		if c.References != nil {
+		if c.References != nil || c.DeferNotNull {
 			// Added NULL, for the rows to be filled, then made NOT NULL: see
-			// the change.
+			// the change. A unique column whose zero default would duplicate
+			// every existing row takes the same shape (#304).
 			open := *c.Column
 			open.Nullable = true
 

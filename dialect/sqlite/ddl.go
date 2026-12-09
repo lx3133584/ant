@@ -16,6 +16,13 @@ const rebuildPrefix = "ant_new_"
 const rebuildNote = "-- SQLite's ALTER TABLE cannot make this change, so the table is made again and its rows copied:\n" +
 	"-- https://www.sqlite.org/lang_altertable.html#otheralter\n"
 
+// deferredFillNote marks the fill point of a DeferNotNull rebuild: the nullable
+// ADD COLUMN already ran, and the caller's distinct UPDATE must run before the
+// rebuild copies the column into the final table.
+const deferredFillNote = "-- Fill the added column with distinct values with an UPDATE after the ADD COLUMN above,\n" +
+	"-- before the rows are copied into the rebuilt table:\n" +
+	"-- UPDATE <table> SET <column> = ...;\n"
+
 // Prepare makes in place what SQLite's ALTER TABLE can, and rebuilds each
 // table with a change it cannot: a column's type, nullability, default or
 // collation, a key, a check, or a foreign key on a table that exists. An index
@@ -567,6 +574,32 @@ func rebuild(d *schema.Dialect, r schema.RebuildTable) ([]string, error) {
 		return nil, fmt.Errorf("sqlite: rebuild needs the table before and after")
 	}
 
+	// A deferred unique NOT NULL column cannot be made NOT NULL by SQLite's
+	// ALTER TABLE (#304). Add it nullable in place first; the caller fills
+	// distinct values at the fill point the warning names; then rebuild from
+	// the table as the ADD left it, so the copy reads the filled column into
+	// the final NOT NULL table.
+	var pre []string
+
+	copyFrom := r.From
+
+	if deferred := deferredAddColumn(r); deferred != nil {
+		open := *deferred
+		open.Nullable = true
+		open.Default = ""
+
+		col, err := column(d, &open, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		pre = append(pre, "ALTER TABLE "+d.Table(r.From.Ref())+" ADD COLUMN "+col)
+
+		adjusted := *r.From
+		adjusted.Columns = append(slices.Clone(r.From.Columns), &open)
+		copyFrom = &adjusted
+	}
+
 	made := *r.To
 	made.Name = rebuildPrefix + r.To.Name
 	made.Indexes = nil
@@ -576,7 +609,10 @@ func rebuild(d *schema.Dialect, r schema.RebuildTable) ([]string, error) {
 		return nil, err
 	}
 
-	columns, values := r.Copied(d)
+	copyR := r
+	copyR.From = copyFrom
+
+	columns, values := copyR.Copied(d)
 	if len(columns) == 0 {
 		return nil, fmt.Errorf(
 			"sqlite: table %s keeps none of its columns, so its rows cannot be copied when it is rebuilt",
@@ -589,6 +625,10 @@ func rebuild(d *schema.Dialect, r schema.RebuildTable) ([]string, error) {
 	out := slices.Clone(create)
 	if len(out) > 0 {
 		out[0] = rebuildNote + out[0]
+
+		if len(pre) > 0 {
+			out[0] = deferredFillNote + out[0]
+		}
 	}
 
 	out = append(out, fmt.Sprintf(
@@ -639,7 +679,19 @@ func rebuild(d *schema.Dialect, r schema.RebuildTable) ([]string, error) {
 		out = append(out, statements...)
 	}
 
-	return out, nil
+	return append(pre, out...), nil
+}
+
+// deferredAddColumn returns the column of a DeferNotNull AddColumn among the
+// changes a rebuild stands for, or nil when the rebuild has none.
+func deferredAddColumn(r schema.RebuildTable) *schema.Column {
+	for _, change := range r.Changes {
+		if add, ok := change.(schema.AddColumn); ok && add.DeferNotNull {
+			return add.Column
+		}
+	}
+
+	return nil
 }
 
 // Guarded is an error: SQLite has no block that runs statements only if a

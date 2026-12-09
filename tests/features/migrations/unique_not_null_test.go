@@ -15,7 +15,8 @@ import (
 // fails with 23505 on the duplicate the DEFAULT itself wrote (#304). Like a
 // required foreign-key column (#186, decision 131), the column is added NULL,
 // the file leaves the rows to be filled with distinct values in between, and
-// only then SET NOT NULL and adds the unique constraint.
+// only then is NOT NULL enforced and the unique constraint added.
+
 type UniqueNickV1 struct {
 	ID   int64
 	Name string
@@ -41,73 +42,152 @@ type UniqueNickV2DB struct {
 	UniqueNicks ant.Table[UniqueNickV2]
 }
 
+// deferredShape pins the dialect-specific SQL the deferred unique-column shape
+// takes. add is the nullable ADD COLUMN statement (without its terminating
+// semicolon); enforce is the statement that makes the column NOT NULL; unique
+// is a substring of the unique constraint/index; unfilledError is a stable
+// fragment of the error the unfilled skeleton raises.
+type deferredShape struct {
+	add           string
+	enforce       string
+	unique        string
+	unfilledError string
+}
+
+func nickDeferredShape(dialect string) deferredShape {
+	switch dialect {
+	case "postgres":
+		return deferredShape{
+			add:           `ALTER TABLE "unique_nicks" ADD COLUMN "nick" text`,
+			enforce:       `ALTER TABLE "unique_nicks" ALTER COLUMN "nick" SET NOT NULL`,
+			unique:        `UNIQUE ("nick")`,
+			unfilledError: "contains null values",
+		}
+	case "sqlite":
+		// SQLite cannot alter a column to NOT NULL: the nullable ADD runs in
+		// place, then the table is rebuilt with the final NOT NULL column and
+		// its unique constraint.
+		return deferredShape{
+			add:           `ALTER TABLE "unique_nicks" ADD COLUMN "nick" text`,
+			enforce:       `"nick" text NOT NULL`,
+			unique:        `CONSTRAINT "unique_nicks_nick_key" UNIQUE ("nick")`,
+			unfilledError: "NOT NULL constraint failed",
+		}
+	case "mysql":
+		return deferredShape{
+			add:           "ALTER TABLE `unique_nicks` ADD COLUMN `nick` varchar(255)",
+			enforce:       "ALTER TABLE `unique_nicks` MODIFY COLUMN `nick` varchar(255) NOT NULL",
+			unique:        "UNIQUE KEY `unique_nicks_nick_key` (`nick`)",
+			unfilledError: "Invalid use of NULL value",
+		}
+	case "mariadb":
+		// MariaDB 11.8 reports the strict-mode rejection of the NULLs as a
+		// data-truncation error instead of MySQL's "Invalid use of NULL value".
+		return deferredShape{
+			add:           "ALTER TABLE `unique_nicks` ADD COLUMN `nick` varchar(255)",
+			enforce:       "ALTER TABLE `unique_nicks` MODIFY COLUMN `nick` varchar(255) NOT NULL",
+			unique:        "UNIQUE KEY `unique_nicks_nick_key` (`nick`)",
+			unfilledError: "data truncated",
+		}
+	case "sqlserver":
+		return deferredShape{
+			add:           "ALTER TABLE [unique_nicks] ADD [nick] nvarchar(255)",
+			enforce:       "ALTER TABLE [unique_nicks] ALTER COLUMN [nick] nvarchar(255) NOT NULL",
+			unique:        "UNIQUE ([nick])",
+			unfilledError: "NULL",
+		}
+	default:
+		return deferredShape{}
+	}
+}
+
+// prepareUniqueNickProject builds the two-version project with two existing
+// rows and returns the generated add_nick migration text.
+func prepareUniqueNickProject(t *testing.T, p *project) string {
+	t.Helper()
+
+	must[UniqueNickV1DB](p, "diff", "start")
+	must[UniqueNickV1DB](p, "up")
+	p.sql("INSERT INTO unique_nicks (name) VALUES ('alice'), ('bob')")
+
+	must[UniqueNickV2DB](p, "diff", "add_nick")
+
+	return p.read("versions/0002_add_nick.up.sql")
+}
+
+// assertDeferredWarning pins the warning comment line itself: loose substrings
+// like "UPDATE" or "unique" also match the SQL statements (#369 review).
+func assertDeferredWarning(t *testing.T, text string) {
+	t.Helper()
+
+	var warningLine string
+
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "need distinct values for the unique column") {
+			warningLine = line
+		}
+	}
+
+	require.NotEmpty(
+		t,
+		warningLine,
+		"the deferred-unique warning must be emitted as a comment line",
+	)
+	require.Contains(t, warningLine, "-- WARNING:")
+	require.Contains(t, warningLine, "UPDATE unique_nicks SET nick = ...")
+}
+
+// insertFillAfterAdd puts the distinct-value UPDATE immediately after the
+// nullable ADD COLUMN statement, which is the fill point every dialect's
+// deferred shape leaves.
+func insertFillAfterAdd(t *testing.T, text, addStatement string) string {
+	t.Helper()
+
+	idx := strings.Index(text, addStatement)
+	require.GreaterOrEqual(t, idx, 0, "nullable ADD COLUMN statement missing")
+
+	semi := strings.Index(text[idx:], ";")
+	require.GreaterOrEqual(t, semi, 0)
+
+	pos := idx + semi + 1
+
+	return text[:pos] + "\nUPDATE unique_nicks SET nick = name;" + text[pos:]
+}
+
 func TestNewUniqueNotNullColumnOnRows(t *testing.T) {
 	each(t, func(t *testing.T, p *project) {
-		must[UniqueNickV1DB](p, "diff", "start")
-		must[UniqueNickV1DB](p, "up")
-		p.sql("INSERT INTO unique_nicks (name) VALUES ('alice'), ('bob')")
+		shape := nickDeferredShape(p.target.Name)
+		require.NotEmpty(t, shape.add, "unknown dialect %q", p.target.Name)
 
-		must[UniqueNickV2DB](p, "diff", "add_nick")
-
-		file := "versions/0002_add_nick.up.sql"
-		text := p.read(file)
+		text := prepareUniqueNickProject(t, p)
 
 		// The column is added nullable with no blanket zero DEFAULT, so the
 		// generator does not itself write duplicate '' values into existing rows.
-		require.Contains(t, text, `ALTER TABLE "unique_nicks" ADD COLUMN "nick" text;`)
-		require.NotContains(t, text, `ADD COLUMN "nick" text NOT NULL DEFAULT`)
+		require.Contains(t, text, shape.add)
 		require.NotContains(t, text, "DEFAULT ''")
 
-		// The NOT NULL step and the unique constraint come after the fill point.
-		addCol := strings.Index(text, `ADD COLUMN "nick"`)
-
-		setNotNull := strings.Index(
-			text,
-			`ALTER TABLE "unique_nicks" ALTER COLUMN "nick" SET NOT NULL`,
-		)
-
-		addUnique := strings.Index(text, `UNIQUE ("nick")`)
+		addCol := strings.Index(text, shape.add)
+		enforce := strings.Index(text, shape.enforce)
+		addUnique := strings.Index(text, shape.unique)
 
 		require.GreaterOrEqual(t, addCol, 0)
-		require.GreaterOrEqual(t, setNotNull, 0)
-		require.GreaterOrEqual(t, addUnique, 0)
-		require.Less(t, addCol, setNotNull, "ADD COLUMN must precede SET NOT NULL")
-		require.Less(t, setNotNull, addUnique, "SET NOT NULL must precede the UNIQUE constraint")
-
-		// The warning must tell the caller to fill distinct values before SET NOT
-		// NULL. Assert on the warning comment line itself: loose substrings like
-		// "UPDATE" or "unique" also match the SQL statements (#369 review).
-		var warningLine string
-
-		for _, line := range strings.Split(text, "\n") {
-			if strings.Contains(line, "need distinct values for the unique column") {
-				warningLine = line
-			}
-		}
-
-		require.NotEmpty(
+		require.GreaterOrEqual(t, enforce, 0, "NOT NULL enforcement missing")
+		require.GreaterOrEqual(t, addUnique, 0, "unique constraint missing")
+		require.Less(t, addCol, enforce, "ADD COLUMN must precede NOT NULL enforcement")
+		require.Less(
 			t,
-			warningLine,
-			"the deferred-unique warning must be emitted as a comment line",
+			enforce,
+			addUnique,
+			"NOT NULL enforcement must precede the UNIQUE constraint",
 		)
 
-		require.Contains(t, warningLine, "-- WARNING:")
-		require.Contains(t, warningLine, "UPDATE unique_nicks SET nick = ...")
+		assertDeferredWarning(t, text)
 
-		// Left unfilled, the skeleton fails on the two existing NULL rows with a
-		// clear NOT NULL error rather than a duplicate-key error on the zero default.
-		_, err := run[UniqueNickV2DB](p, "up")
-		require.ErrorContains(t, err, "contains null values")
-
-		// Fill the new column from the already-unique names, then apply: the file
-		// reaches No drift and the stored nicks are the distinct fill values.
-		p.write(file, strings.Replace(
-			text,
-			`ALTER TABLE "unique_nicks" ALTER COLUMN "nick" SET NOT NULL;`,
-			"UPDATE unique_nicks SET nick = name;\n"+
-				`ALTER TABLE "unique_nicks" ALTER COLUMN "nick" SET NOT NULL;`,
-			1,
-		))
+		// Fill the new column from the already-unique names before the NOT NULL
+		// enforcement, then apply: the file reaches No drift and the stored
+		// nicks are the distinct fill values.
+		filled := insertFillAfterAdd(t, text, shape.add)
+		p.write("versions/0002_add_nick.up.sql", filled)
 
 		must[UniqueNickV2DB](p, "up")
 		require.Contains(t, must[UniqueNickV2DB](p, "drift"), "No drift")
@@ -131,10 +211,29 @@ func TestNewUniqueNotNullColumnOnRows(t *testing.T) {
 	})
 }
 
+// The unfilled skeleton must fail loudly at NOT NULL enforcement rather than
+// silently writing duplicate zeros. Dialects that commit DDL outside a
+// transaction leave the first statements applied, so this test only asserts
+// the error and does not re-run the same project.
+func TestNewUniqueNotNullColumnUnfilledFails(t *testing.T) {
+	each(t, func(t *testing.T, p *project) {
+		shape := nickDeferredShape(p.target.Name)
+		require.NotEmpty(t, shape.add, "unknown dialect %q", p.target.Name)
+
+		prepareUniqueNickProject(t, p)
+
+		_, err := run[UniqueNickV2DB](p, "up")
+		require.Error(t, err)
+		require.Contains(t, strings.ToLower(err.Error()), strings.ToLower(shape.unfilledError))
+	})
+}
+
 // A unique uuid NOT NULL column added to a table with rows keeps the dialect's
 // per-row generator as its backfill: gen_random_uuid() gives every existing
 // row a distinct value, so the constant-zero deferral built for text-like
-// columns must not apply to generator zero values (#369 review).
+// columns must not apply to generator zero values (#369 review). This generator
+// is PostgreSQL's; the constant-zero classifier itself is pinned in
+// schema/script_304_test.go.
 type UniqueUUIDV1 struct {
 	ID   int64
 	Name string
@@ -166,7 +265,7 @@ type UniqueUUIDV2DB struct {
 }
 
 func TestNewUniqueUUIDNotNullColumnOnRows(t *testing.T) {
-	each(t, func(t *testing.T, p *project) {
+	eachOf(t, []string{"postgres"}, func(t *testing.T, p *project) {
 		must[UniqueUUIDV1DB](p, "diff", "start")
 		must[UniqueUUIDV1DB](p, "up")
 		p.sql("INSERT INTO unique_uuids (name) VALUES ('alice'), ('bob')")
