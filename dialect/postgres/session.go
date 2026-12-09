@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"hash/fnv"
+	"net"
 	"reflect"
 	"time"
 
@@ -159,4 +160,72 @@ func (parts) Database(ctx context.Context, d *schema.Dialect, q schema.Querier) 
 	err := queryRow(ctx, q, []any{&name}, "SELECT current_database()")
 
 	return name, err
+}
+
+// ServerAddress returns the peer of the PostgreSQL connection's socket.
+// Drivers without a reachable socket leave the address unavailable.
+func (impl) ServerAddress(conn *sql.Conn) (net.Addr, error) {
+	var address net.Addr
+
+	err := conn.Raw(func(raw any) error {
+		// As in Explain, look up pgx's concrete accessors without importing a driver.
+		driver := reflect.ValueOf(raw)
+		if !driver.IsValid() || (driver.Kind() == reflect.Pointer && driver.IsNil()) {
+			return nil
+		}
+
+		connection := driverPointer(driver.MethodByName("Conn"), "github.com/jackc/pgx/v5", "Conn")
+		if !connection.IsValid() {
+			return nil
+		}
+
+		wire := driverPointer(
+			connection.MethodByName("PgConn"),
+			"github.com/jackc/pgx/v5/pgconn",
+			"PgConn",
+		)
+
+		if !wire.IsValid() {
+			return nil
+		}
+
+		if pg, ok := wire.Interface().(interface{ Conn() net.Conn }); ok {
+			if socket := pg.Conn(); socket != nil {
+				address = socket.RemoteAddr()
+			}
+		}
+
+		return nil
+	})
+
+	return address, err
+}
+
+// driverPointer calls a no-argument accessor for a specific driver type.
+func driverPointer(method reflect.Value, packagePath, typeName string) reflect.Value {
+	if !method.IsValid() {
+		return reflect.Value{}
+	}
+
+	signature := method.Type()
+	if signature.NumIn() != 0 || signature.NumOut() != 1 {
+		return reflect.Value{}
+	}
+
+	resultType := signature.Out(0)
+	if resultType.Kind() != reflect.Pointer {
+		return reflect.Value{}
+	}
+
+	element := resultType.Elem()
+	if element.PkgPath() != packagePath || element.Name() != typeName {
+		return reflect.Value{}
+	}
+
+	result := method.Call(nil)[0]
+	if result.IsNil() {
+		return reflect.Value{}
+	}
+
+	return result
 }
