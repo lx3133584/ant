@@ -153,7 +153,9 @@ func (s *state) checkColumns(rows exec.Rows, model *meta.Model) error {
 
 	columns, err := rows.Columns()
 	if err != nil {
-		return err
+		// Close so an observing executor's deferred After still runs with
+		// this error; callers do not close after a failed check.
+		return errors.Join(err, rows.Close())
 	}
 
 	for _, name := range columns {

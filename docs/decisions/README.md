@@ -444,6 +444,7 @@ Before changing a file, read the decisions about it.
 | `internal/errs/errs.go` | [17](017-implemented-ahead-of-the-skeleton.md) [125](125-open-refuses-a-model-it-would-misread.md) |
 | `internal/exec/exec.go` | [69](069-errors-carry-their-sql.md) [203](203-outcome-reported-when-rows-finish.md) |
 | `internal/exec/observe.go` | [46](046-interceptors.md) [203](203-outcome-reported-when-rows-finish.md) |
+| `internal/exec/observe_rows_test.go` | [203](203-outcome-reported-when-rows-finish.md) |
 | `internal/jsontext/jsontext.go` | [109](109-numbers-inside-an-interface-read-as-json-number.md) |
 | `internal/liveschema/liveschema.go` | [174](174-drift-checks-the-views-that-view-models-read.md) |
 | `internal/meta/interval.go` | [134](134-a-type-postgresql-has-a-column-for-maps-to-it-and-reads-back.md) |
@@ -539,6 +540,8 @@ Before changing a file, read the decisions about it.
 | `tests/features/change_tracking/sessions_test.go` | [29](029-sessions.md) [61](061-sessions-take-options.md) [120](120-the-root-does-not-track-and-a-session-does.md) |
 | `tests/features/change_tracking/states_test.go` | [93](093-tracking-follows-what-a-save-wrote.md) [96](096-a-forced-update-stamps-updatedat.md) |
 | `tests/features/developer_tooling/diagnostics_test.go` | [69](069-errors-carry-their-sql.md) [70](070-dryrun-really-runs.md) |
+| `tests/features/developer_tooling/ensure_created_tx_test.go` | [203](203-outcome-reported-when-rows-finish.md) |
+| `tests/features/developer_tooling/error_outcome_reach_test.go` | [203](203-outcome-reported-when-rows-finish.md) |
 | `tests/features/developer_tooling/errors_test.go` | [45](045-errors-are-classified-not-wrapped.md) [69](069-errors-carry-their-sql.md) [180](180-one-kind-tells-a-handler-what-an-error-is.md) |
 | `tests/features/developer_tooling/interceptor_test.go` | [46](046-interceptors.md) |
 | `tests/features/developer_tooling/late_rows_error_test.go` | [203](203-outcome-reported-when-rows-finish.md) |

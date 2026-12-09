@@ -43,12 +43,24 @@ func reader[T any](rows Row, zero func(*meta.Field) bool) (func(*T) error, error
 		utc := meta.InUTC(reflect.TypeFor[T]())
 		read := meta.ReaderFor(reflect.TypeFor[T]())
 
+		// Reuse one one-element argument slice across rows: passing a single
+		// value to the variadic Scan through an interface builds a fresh []any
+		// per row, which the allocation budget counts. Scan reads the values
+		// synchronously, so the slice is safe to reuse (as the struct path does).
+		arg := make([]any, 1)
+
 		switch {
 		case utc == nil && read == nil:
-			return func(dst *T) error { return rows.Scan(dst) }, nil
+			return func(dst *T) error {
+				arg[0] = dst
+
+				return rows.Scan(arg...)
+			}, nil
 		case read != nil:
 			return func(dst *T) error {
-				if err := rows.Scan(read(unsafe.Pointer(dst))); err != nil {
+				arg[0] = read(unsafe.Pointer(dst))
+
+				if err := rows.Scan(arg...); err != nil {
 					return err
 				}
 
@@ -61,7 +73,9 @@ func reader[T any](rows Row, zero func(*meta.Field) bool) (func(*T) error, error
 		}
 
 		return func(dst *T) error {
-			if err := rows.Scan(dst); err != nil {
+			arg[0] = dst
+
+			if err := rows.Scan(arg...); err != nil {
 				return err
 			}
 

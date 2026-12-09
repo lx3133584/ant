@@ -219,6 +219,17 @@ func (r *observedRows) Scan(dest ...any) error {
 	return err
 }
 
+// Columns records a failure so a caller that closes after Columns fails still
+// finalizes After with that error.
+func (r *observedRows) Columns() ([]string, error) {
+	columns, err := r.Rows.Columns()
+	if err != nil {
+		r.err = err
+	}
+
+	return columns, err
+}
+
 func (r *observedRows) Close() error {
 	closeErr := r.Rows.Close()
 
