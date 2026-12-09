@@ -333,8 +333,18 @@ func TestConformanceManyToManyThroughModelSyncAndToggle(t *testing.T) {
 			for _, g := range rows {
 				pairs[g.CourseID] = true
 				require.NotZero(t, g.ID, "SyncLinks must assign the join model key")
-				require.False(t, g.CreatedAt.IsZero(), "SyncLinks must stamp the join model CreatedAt")
-				require.False(t, g.UpdatedAt.IsZero(), "SyncLinks must stamp the join model UpdatedAt")
+
+				require.False(
+					t,
+					g.CreatedAt.IsZero(),
+					"SyncLinks must stamp the join model CreatedAt",
+				)
+
+				require.False(
+					t,
+					g.UpdatedAt.IsZero(),
+					"SyncLinks must stamp the join model UpdatedAt",
+				)
 			}
 
 			require.True(t, pairs[math.ID])
@@ -360,7 +370,12 @@ func TestConformanceManyToManyThroughModelSyncAndToggle(t *testing.T) {
 			)
 
 			require.NotZero(t, rows[0].ID)
-			require.False(t, rows[0].CreatedAt.IsZero(), "Toggle must stamp the join model CreatedAt")
+
+			require.False(
+				t,
+				rows[0].CreatedAt.IsZero(),
+				"Toggle must stamp the join model CreatedAt",
+			)
 
 			require.NoError(t, ant.Toggle(ctx, db, ann, &PivotModelStudents.Grades, art))
 			require.Empty(t, gradesFor(ann.ID))
@@ -405,6 +420,7 @@ func TestConformanceManyToManyThroughModelTrackedSave(t *testing.T) {
 
 		// Replace the tracked set: keep Math, drop Art, add Music.
 		got.Grades = []pivotModelCourse{*math, *music}
+
 		require.NoError(t, session.SaveChanges(ctx))
 
 		rows, err := db.Grades.NoTracking().Where(
