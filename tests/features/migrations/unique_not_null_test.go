@@ -3,6 +3,7 @@ package migrations
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -230,6 +231,87 @@ func TestNewUniqueNotNullColumnUnfilledFails(t *testing.T) {
 	})
 }
 
+// Two new single-column unique NOT NULL columns in one SQLite change must both
+// survive the table rebuild (#369 review). deferredAddColumn used to return
+// only the first, so the second was never added nullable/copied and got no
+// value in the rebuild.
+type UniquePairV1 struct {
+	ID   int64
+	Name string
+}
+
+func (UniquePairV1) Configure(b *ant.ModelBuilder[UniquePairV1]) { b.Table("unique_pairs") }
+
+type UniquePairV1DB struct {
+	ant.Context
+	UniquePairs ant.Table[UniquePairV1]
+}
+
+type UniquePairV2 struct {
+	ID    int64
+	Name  string
+	Nick  string `ant:"unique"`
+	Alias string `ant:"unique"`
+}
+
+func (UniquePairV2) Configure(b *ant.ModelBuilder[UniquePairV2]) { b.Table("unique_pairs") }
+
+type UniquePairV2DB struct {
+	ant.Context
+	UniquePairs ant.Table[UniquePairV2]
+}
+
+func TestNewTwoUniqueColumnsSQLiteRebuild(t *testing.T) {
+	eachOf(t, []string{"sqlite"}, func(t *testing.T, p *project) {
+		must[UniquePairV1DB](p, "diff", "start")
+		must[UniquePairV1DB](p, "up")
+		p.sql("INSERT INTO unique_pairs (name) VALUES ('alice'), ('bob')")
+
+		must[UniquePairV2DB](p, "diff", "add_pair")
+
+		file := "versions/0002_add_pair.up.sql"
+		text := p.read(file)
+
+		addNick := `ALTER TABLE "unique_pairs" ADD COLUMN "nick" text`
+		addAlias := `ALTER TABLE "unique_pairs" ADD COLUMN "alias" text`
+
+		require.Contains(t, text, addNick, "nick must be added nullable in place")
+		require.Contains(t, text, addAlias, "alias must also be added nullable in place")
+
+		// Fill both columns with distinct per-row values after the ADDs and
+		// before the rebuild copy reads them.
+		marker := `INSERT INTO "ant_new_unique_pairs"`
+		idx := strings.Index(text, marker)
+		require.GreaterOrEqual(t, idx, 0, "rebuild copy INSERT missing")
+
+		fill := "UPDATE unique_pairs SET nick = name, alias = name;\n"
+		text = text[:idx] + fill + text[idx:]
+		p.write(file, text)
+
+		must[UniquePairV2DB](p, "up")
+		require.Contains(t, must[UniquePairV2DB](p, "drift"), "No drift")
+
+		rows, err := p.target.DB.QueryContext(t.Context(),
+			`SELECT nick, alias FROM unique_pairs ORDER BY name`)
+		require.NoError(t, err)
+
+		defer rows.Close()
+
+		type pair struct{ nick, alias string }
+
+		var got []pair
+
+		for rows.Next() {
+			var n, a string
+			require.NoError(t, rows.Scan(&n, &a))
+			got = append(got, pair{n, a})
+		}
+
+		require.NoError(t, rows.Err())
+		require.Equal(t, []pair{{"alice", "alice"}, {"bob", "bob"}}, got)
+	})
+}
+
 // A unique uuid NOT NULL column added to a table with rows keeps the dialect's
 // per-row generator as its backfill: gen_random_uuid() gives every existing
 // row a distinct value, so the constant-zero deferral built for text-like
@@ -309,5 +391,117 @@ func TestNewUniqueUUIDNotNullColumnOnRows(t *testing.T) {
 		require.NoError(t, rows.Err())
 		require.Len(t, uuids, 2)
 		require.NotEqual(t, uuids[0], uuids[1])
+	})
+}
+
+// A unique time.Time column added to a table with rows must be deferred on
+// every dialect, not just SQLite (#369 second review). Its zero fill is a
+// statement-time function (now() / CURRENT_TIMESTAMP(6) / SYSUTCDATETIME())
+// that is evaluated once and gives every row the same timestamp, so the
+// non-deferred DEFAULT path fails the unique constraint with a duplicate.
+// The decision is type-based: time types defer, only the uuid generator is
+// per-row.
+type UniqueTimeV1 struct {
+	ID   int64
+	Name string
+}
+
+func (UniqueTimeV1) Configure(b *ant.ModelBuilder[UniqueTimeV1]) { b.Table("unique_times") }
+
+type UniqueTimeV1DB struct {
+	ant.Context
+	UniqueTimes ant.Table[UniqueTimeV1]
+}
+
+type UniqueTimeV2 struct {
+	ID   int64
+	Name string
+	Seen time.Time `ant:"unique"`
+}
+
+func (UniqueTimeV2) Configure(b *ant.ModelBuilder[UniqueTimeV2]) { b.Table("unique_times") }
+
+type UniqueTimeV2DB struct {
+	ant.Context
+	UniqueTimes ant.Table[UniqueTimeV2]
+}
+
+func timeDeferredAdd(dialect string) string {
+	switch dialect {
+	case "postgres":
+		return `ALTER TABLE "unique_times" ADD COLUMN "seen" timestamptz`
+	case "sqlite":
+		return `ALTER TABLE "unique_times" ADD COLUMN "seen" datetime`
+	case "mysql", "mariadb":
+		return "ALTER TABLE `unique_times` ADD COLUMN `seen` datetime(6)"
+	case "sqlserver":
+		return `ALTER TABLE [unique_times] ADD [seen] datetime2`
+	default:
+		return ""
+	}
+}
+
+func timeDistinctFill(dialect string) string {
+	switch dialect {
+	case "postgres":
+		return "UPDATE unique_times SET seen = timestamp '2026-01-01 00:00:00+00' + (id * interval '1 day');"
+	case "mysql", "mariadb":
+		return "UPDATE unique_times SET seen = DATE_ADD('2026-01-01 00:00:00', INTERVAL id DAY);"
+	case "sqlserver":
+		return "UPDATE unique_times SET seen = DATEADD(day, id, CAST('2026-01-01 00:00:00' AS datetime2));"
+	case "sqlite":
+		return "UPDATE unique_times SET seen = datetime('2026-01-01 00:00:00', '+' || id || ' days');"
+	default:
+		return ""
+	}
+}
+
+func TestNewUniqueTimeColumnOnRows(t *testing.T) {
+	each(t, func(t *testing.T, p *project) {
+		add := timeDeferredAdd(p.target.Name)
+		require.NotEmpty(t, add, "unknown dialect %q", p.target.Name)
+
+		must[UniqueTimeV1DB](p, "diff", "start")
+		must[UniqueTimeV1DB](p, "up")
+		p.sql("INSERT INTO unique_times (name) VALUES ('alice'), ('bob')")
+
+		must[UniqueTimeV2DB](p, "diff", "add_seen")
+		text := p.read("versions/0002_add_seen.up.sql")
+
+		// The time column takes the nullable-defer shape on every dialect; it
+		// must not keep a constant statement-time DEFAULT that duplicates rows.
+		require.Contains(t, text, add)
+		require.NotContains(t, text, "DEFAULT now()")
+		require.NotContains(t, text, "DEFAULT CURRENT_TIMESTAMP")
+		require.NotContains(t, text, "DEFAULT SYSUTCDATETIME()")
+
+		var warningLine string
+
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "need distinct values for the unique column seen") {
+				warningLine = line
+			}
+		}
+
+		require.Contains(t, warningLine, "-- WARNING:")
+		require.Contains(t, warningLine, "UPDATE unique_times SET seen = ...")
+
+		fill := timeDistinctFill(p.target.Name)
+		require.NotEmpty(t, fill)
+		filled := insertFillAfterAdd(t, text, add)
+		// insertFillAfterAdd uses the nick table/column; replace its UPDATE with
+		// the dialect-specific time fill.
+		filled = strings.Replace(filled, "UPDATE unique_nicks SET nick = name;", fill, 1)
+		p.write("versions/0002_add_seen.up.sql", filled)
+
+		must[UniqueTimeV2DB](p, "up")
+		require.Contains(t, must[UniqueTimeV2DB](p, "drift"), "No drift")
+
+		var total, distinct int
+		require.NoError(t, p.target.DB.QueryRowContext(t.Context(),
+			`SELECT COUNT(*), COUNT(DISTINCT seen) FROM unique_times`).Scan(&total, &distinct))
+
+		require.Equal(t, 2, total)
+		require.Equal(t, 2, distinct, "existing rows must receive distinct timestamps")
 	})
 }

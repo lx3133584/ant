@@ -55,12 +55,15 @@ func Backfill(d *Dialect, p *Plan) {
 		// gives every existing row the same value, so the unique constraint
 		// fails on the duplicate the DEFAULT itself wrote (#304). Use the same
 		// add-NULL-then-SET-NOT-NULL shape as a foreign key and let the file
-		// fill distinct values in between. The deferral applies only when the
-		// fill is one literal shared by every row: per-row generators such as
-		// gen_random_uuid() already yield distinct values and keep the normal
-		// backfill path (#369 review). Partial unique indexes are excluded in
-		// uniqueSingleColumn because rows outside their predicate cannot collide.
-		if uniqueSingleColumn(p, add) && constantZeroFill(add.Backfill) {
+		// fill distinct values in between. The deferral follows the column type:
+		// every zero is shared by the rows except the uuid generator
+		// (gen_random_uuid()), whose values are distinct. Statement-time
+		// functions such as now(), CURRENT_TIMESTAMP(6) and SYSUTCDATETIME()
+		// are evaluated once and stay constant even though their SQL has
+		// parentheses, so the decision must not parse the expression (#369
+		// review). Partial unique indexes are excluded in uniqueSingleColumn
+		// because rows outside their predicate cannot collide.
+		if uniqueSingleColumn(p, add) && constantZeroFill(add.Column.Type) {
 			add.DeferNotNull = true
 			add.Backfill = ""
 			p.Changes[i] = add
@@ -112,13 +115,20 @@ func uniqueSingleColumn(p *Plan, add AddColumn) bool {
 	return false
 }
 
-// constantZeroFill reports whether a backfill expression is one literal value
-// every existing row receives. Dialect.Zero returns literal zeros for the
-// scalar types (” , 0, false, 'null', ...) but per-row generators as function
-// calls (gen_random_uuid()); the deferred unique shape is only needed for the
-// former, because a generator already makes the values distinct (#369 review).
-func constantZeroFill(backfill string) bool {
-	return !strings.Contains(backfill, "(")
+// constantZeroFill reports whether a single-column unique addition's zero fill
+// is one value every existing row receives. It decides from the column type
+// rather than the generated expression: literal zeros and statement-time
+// functions (now(), CURRENT_TIMESTAMP(6), SYSUTCDATETIME()) are evaluated once
+// for the backfill and are shared by all rows, even when the SQL contains
+// parentheses. The sole per-row zero is the uuid column's generator
+// (gen_random_uuid()), so uuid is the only type that keeps the normal backfill
+// path (#369 review).
+func constantZeroFill(columnType string) bool {
+	base := strings.ToLower(strings.TrimSpace(columnType))
+	base, _, _ = strings.Cut(base, "(")
+	base, _, _ = strings.Cut(base, " ")
+
+	return base != "uuid"
 }
 
 // unquote reads a name written in double quotes, with a quote in it doubled.

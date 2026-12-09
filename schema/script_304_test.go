@@ -131,31 +131,64 @@ func TestUniqueSingleColumnDetection(t *testing.T) {
 	}
 }
 
-// TestConstantZeroFill pins the #369 review boundary: literal zero fills are
-// shared by every row and need the deferred unique shape, while function-call
-// generators such as gen_random_uuid() produce per-row values and keep the
-// normal backfill path.
+// TestConstantZeroFill pins the #369 review boundary: every zero fill is shared
+// by the rows and needs the deferred unique shape except the uuid generator,
+// whose values are per-row. The decision is type-based, so parenthesised
+// statement-time fills (now(), CURRENT_TIMESTAMP(6), SYSUTCDATETIME()) are
+// still constant.
 func TestConstantZeroFill(t *testing.T) {
 	tests := []struct {
-		backfill string
-		want     bool
+		columnType string
+		want       bool
 	}{
 		{"", true},
-		{"''", true},
-		{"'00:00:00'", true},
-		{"'00:00:00+00'", true},
-		{"'{}'", true},
-		{"'null'", true},
-		{"B'000'", true},
-		{"0", true},
-		{"false", true},
-		{"gen_random_uuid()", false},
-		{"now()", false},
+		{"text", true},
+		{"varchar(255)", true},
+		{"integer", true},
+		{"bigint", true},
+		{"boolean", true},
+		{"jsonb", true},
+		{"bytea", true},
+		// time.Time maps to these types; their zeros are now() /
+		// CURRENT_TIMESTAMP(6) / SYSUTCDATETIME(), all evaluated once.
+		{"timestamptz", true},
+		{"timestamp", true},
+		{"datetime(6)", true},
+		{"datetime2", true},
+		{"date", true},
+		{"time", true},
+		// SQL Server's native guid zero is a constant literal, not a generator.
+		{"uniqueidentifier", true},
+		// The sole per-row zero: postgres uuid -> gen_random_uuid().
+		{"uuid", false},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.backfill, func(t *testing.T) {
-			require.Equal(t, tt.want, constantZeroFill(tt.backfill))
+		t.Run(tt.columnType, func(t *testing.T) {
+			require.Equal(t, tt.want, constantZeroFill(tt.columnType))
 		})
+	}
+}
+
+// TestConstantTimeFunctionFillsAreConstant is the #369 second-review regression:
+// the types whose Zero is a parenthesised statement-time function must still be
+// classified constant, so a two-row time.Time unique column is deferred on
+// PostgreSQL/MySQL/SQL Server instead of duplicating one timestamp.
+func TestConstantTimeFunctionFillsAreConstant(t *testing.T) {
+	timeTypes := map[string]string{
+		"timestamptz": "now()",
+		"datetime(6)": "CURRENT_TIMESTAMP(6)",
+		"datetime2":   "SYSUTCDATETIME()",
+		"datetime":    "CURRENT_TIMESTAMP",
+	}
+
+	for columnType, fill := range timeTypes {
+		require.True(
+			t,
+			constantZeroFill(columnType),
+			"%s zero %q is evaluated once and must be constant",
+			columnType,
+			fill,
+		)
 	}
 }

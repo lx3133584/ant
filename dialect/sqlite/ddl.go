@@ -583,20 +583,24 @@ func rebuild(d *schema.Dialect, r schema.RebuildTable) ([]string, error) {
 
 	copyFrom := r.From
 
-	if deferred := deferredAddColumn(r); deferred != nil {
-		open := *deferred
-		open.Nullable = true
-		open.Default = ""
+	if deferred := deferredAddColumns(r); len(deferred) > 0 {
+		adjusted := *r.From
+		adjusted.Columns = slices.Clone(r.From.Columns)
 
-		col, err := column(d, &open, nil)
-		if err != nil {
-			return nil, err
+		for _, deferredCol := range deferred {
+			open := *deferredCol
+			open.Nullable = true
+			open.Default = ""
+
+			col, err := column(d, &open, nil)
+			if err != nil {
+				return nil, err
+			}
+
+			pre = append(pre, "ALTER TABLE "+d.Table(r.From.Ref())+" ADD COLUMN "+col)
+			adjusted.Columns = append(adjusted.Columns, &open)
 		}
 
-		pre = append(pre, "ALTER TABLE "+d.Table(r.From.Ref())+" ADD COLUMN "+col)
-
-		adjusted := *r.From
-		adjusted.Columns = append(slices.Clone(r.From.Columns), &open)
 		copyFrom = &adjusted
 	}
 
@@ -682,16 +686,20 @@ func rebuild(d *schema.Dialect, r schema.RebuildTable) ([]string, error) {
 	return append(pre, out...), nil
 }
 
-// deferredAddColumn returns the column of a DeferNotNull AddColumn among the
-// changes a rebuild stands for, or nil when the rebuild has none.
-func deferredAddColumn(r schema.RebuildTable) *schema.Column {
+// deferredAddColumns returns every DeferNotNull AddColumn among the changes a
+// rebuild stands for, in change order, or nil when the rebuild has none. A
+// single rebuild can add several deferred unique columns at once (#369 review);
+// each must be added nullable in place and copied into the rebuilt table.
+func deferredAddColumns(r schema.RebuildTable) []*schema.Column {
+	var columns []*schema.Column
+
 	for _, change := range r.Changes {
 		if add, ok := change.(schema.AddColumn); ok && add.DeferNotNull {
-			return add.Column
+			columns = append(columns, add.Column)
 		}
 	}
 
-	return nil
+	return columns
 }
 
 // Guarded is an error: SQLite has no block that runs statements only if a
