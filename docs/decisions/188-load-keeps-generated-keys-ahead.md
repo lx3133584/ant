@@ -4,7 +4,7 @@ title: "Load keeps generated keys ahead of the rows it writes"
 area: testing
 status: active
 tags: [anttest, Load, fixtures, sequence, identity, IDENTITY_INSERT]
-issues: [428]
+issues: [428, 448]
 related: []
 changed_by: []
 code: [anttest/anttest.go]
@@ -24,7 +24,7 @@ Fixtures name their keys so that other files can point at them (`posts.json` giv
 
 On SQL Server, `Load` now finds the table's identity column and writes each row that sets it as one batch: `SET IDENTITY_INSERT ... ON`, the `INSERT`, then `SET IDENTITY_INSERT ... OFF`. Being one batch keeps all three on one connection, both outside a transaction and in `Isolate`. SQL Server moves the identity seed past explicit values by itself.
 
-On PostgreSQL, after a file's rows are written, each column that `pg_get_serial_sequence` reports as backed by a sequence gets `setval` to the table's largest value. This only happens when that value is past where the sequence stands; a sequence that's already further on stays where it is, so a test sharing the database never sees a key handed out twice.
+On PostgreSQL, after a file's rows are written, each column that `pg_get_serial_sequence` reports as backed by a sequence gets `setval` to the table's largest value. The same happens before a row that leaves out a column the rows before it gave, so that row's generated key comes after theirs (#448). This only happens when that value is past where the sequence stands; a sequence that's already further on stays where it is, so a test sharing the database never sees a key handed out twice.
 
 A sequence never goes back, and a rollback doesn't undo `setval` or a moved identity seed. So `Isolate`'s rollback removes the rows but leaves the sequence where `Load` put it. This only costs some unused key values.
 

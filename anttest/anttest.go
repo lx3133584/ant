@@ -54,9 +54,10 @@ func Isolate[DB any](t testing.TB, db *DB) *DB {
 //
 // Files load in the order given, so parents go first. Rows are written as they are,
 // with no hooks, defaults from Go, or timestamps. A nested object or array is
-// stored as JSON text. Names are quoted for the context's database, and a value
-// must be in a form that database reads: MySQL and MariaDB take a time as
-// "2026-01-01 00:00:00", which the others read too, and not with T and Z.
+// stored as JSON text, and an empty object, {}, is a row of the table's defaults.
+// Names are quoted for the context's database, and a value must be in a form that
+// database reads: MySQL and MariaDB take a time as "2026-01-01 00:00:00", which
+// the others read too, and not with T and Z.
 //
 // A file may give the keys the database would generate. The next row a test
 // inserts takes a key past them on every database: on PostgreSQL, Load moves a
@@ -103,7 +104,19 @@ func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file st
 		return err
 	}
 
+	written := 0
+
 	for i, row := range rows {
+		// A row that leaves out a column the rows before it gave takes that
+		// column's next generated value, so the sequence moves past them first.
+		if omits(row, rows[written:i]) {
+			if err := advanceSequences(ctx, h, d, table, rows[written:i]); err != nil {
+				return err
+			}
+
+			written = i
+		}
+
 		statement, args, err := insertRow(d, table, row)
 		if err != nil {
 			return fmt.Errorf("row %d: %w", i, err)
@@ -125,7 +138,20 @@ func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file st
 		}
 	}
 
-	return advanceSequences(ctx, h, d, table, rows)
+	return advanceSequences(ctx, h, d, table, rows[written:])
+}
+
+// omits reports whether row leaves out a column that one of before sets.
+func omits(row map[string]any, before []map[string]any) bool {
+	for _, earlier := range before {
+		for column := range earlier {
+			if _, ok := row[column]; !ok {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // identityColumn names the IDENTITY column of table on SQL Server, or "".
@@ -234,6 +260,14 @@ func advanceSequences(
 // insertRow writes one row's INSERT, with names quoted as d quotes them: a
 // double quote is a string to MySQL and MariaDB, which quote with backticks.
 func insertRow(d dialect.Dialect, table string, row map[string]any) (string, []any, error) {
+	if len(row) == 0 {
+		if dialect.SyntaxOf(d).EmptyValues {
+			return "INSERT INTO " + d.Quote(table) + " () VALUES ()", nil, nil
+		}
+
+		return "INSERT INTO " + d.Quote(table) + " DEFAULT VALUES", nil, nil
+	}
+
 	columns := make([]string, 0, len(row))
 
 	for column := range row {
