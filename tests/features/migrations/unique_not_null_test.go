@@ -74,9 +74,18 @@ func TestNewUniqueNotNullColumnOnRows(t *testing.T) {
 		require.Less(t, addCol, setNotNull, "ADD COLUMN must precede SET NOT NULL")
 		require.Less(t, setNotNull, addUnique, "SET NOT NULL must precede the UNIQUE constraint")
 
-		// The warning must tell the caller to fill distinct values before SET NOT NULL.
-		require.Contains(t, text, "UPDATE")
-		require.Contains(t, text, "unique")
+		// The warning must tell the caller to fill distinct values before SET NOT
+		// NULL. Assert on the warning comment line itself: loose substrings like
+		// "UPDATE" or "unique" also match the SQL statements (#369 review).
+		var warningLine string
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "need distinct values for the unique column") {
+				warningLine = line
+			}
+		}
+		require.NotEmpty(t, warningLine, "the deferred-unique warning must be emitted as a comment line")
+		require.Contains(t, warningLine, "-- WARNING:")
+		require.Contains(t, warningLine, "UPDATE unique_nicks SET nick = ...")
 
 		// Left unfilled, the skeleton fails on the two existing NULL rows with a
 		// clear NOT NULL error rather than a duplicate-key error on the zero default.
@@ -112,5 +121,80 @@ func TestNewUniqueNotNullColumnOnRows(t *testing.T) {
 
 		require.NoError(t, rows.Err())
 		require.Equal(t, []string{"alice", "bob"}, nicks)
+	})
+}
+
+// A unique uuid NOT NULL column added to a table with rows keeps the dialect's
+// per-row generator as its backfill: gen_random_uuid() gives every existing
+// row a distinct value, so the constant-zero deferral built for text-like
+// columns must not apply to generator zero values (#369 review).
+type UniqueUUIDV1 struct {
+	ID   int64
+	Name string
+}
+
+func (UniqueUUIDV1) Configure(b *ant.ModelBuilder[UniqueUUIDV1]) { b.Table("unique_uuids") }
+
+type UniqueUUIDV1DB struct {
+	ant.Context
+	UniqueUuids ant.Table[UniqueUUIDV1]
+}
+
+type UniqueUUIDV2 struct {
+	ID   int64
+	Name string
+	UUID string `ant:"unique"`
+}
+
+var uniqueUUIDV2Fields = ant.Fields[UniqueUUIDV2]()
+
+func (UniqueUUIDV2) Configure(b *ant.ModelBuilder[UniqueUUIDV2]) {
+	b.Table("unique_uuids")
+	b.Column(&uniqueUUIDV2Fields.UUID).Type("uuid")
+}
+
+type UniqueUUIDV2DB struct {
+	ant.Context
+	UniqueUuids ant.Table[UniqueUUIDV2]
+}
+
+func TestNewUniqueUUIDNotNullColumnOnRows(t *testing.T) {
+	each(t, func(t *testing.T, p *project) {
+		must[UniqueUUIDV1DB](p, "diff", "start")
+		must[UniqueUUIDV1DB](p, "up")
+		p.sql("INSERT INTO unique_uuids (name) VALUES ('alice'), ('bob')")
+
+		must[UniqueUUIDV2DB](p, "diff", "add_uuid")
+
+		file := "versions/0002_add_uuid.up.sql"
+		text := p.read(file)
+
+		// The uuid column keeps its per-row generator backfill instead of the
+		// nullable-defer shape, so existing rows receive distinct UUIDs.
+		require.Contains(t, text,
+			`ALTER TABLE "unique_uuids" ADD COLUMN "uuid" uuid NOT NULL DEFAULT gen_random_uuid()`)
+		require.NotContains(t, text, "need distinct values for the unique column")
+
+		// The generated migration applies to the two existing rows and the
+		// unique constraint is satisfied by the distinct generated values.
+		must[UniqueUUIDV2DB](p, "up")
+		require.Contains(t, must[UniqueUUIDV2DB](p, "drift"), "No drift")
+
+		rows, err := p.target.DB.QueryContext(t.Context(),
+			`SELECT uuid FROM unique_uuids ORDER BY name`)
+		require.NoError(t, err)
+		defer rows.Close()
+
+		var uuids []string
+
+		for rows.Next() {
+			var u string
+			require.NoError(t, rows.Scan(&u))
+			uuids = append(uuids, u)
+		}
+
+		require.NoError(t, rows.Err())
+		require.Len(t, uuids, 2)
+		require.NotEqual(t, uuids[0], uuids[1])
 	})
 }

@@ -34,18 +34,6 @@ func Backfill(d Dialect, p *Plan) {
 			continue
 		}
 
-		// A single-column unique NOT NULL column filled with the zero value
-		// gives every existing row the same value, so the unique constraint
-		// fails on the duplicate the DEFAULT itself wrote (#304). Use the same
-		// add-NULL-then-SET-NOT-NULL shape as a foreign key and let the file
-		// fill distinct values in between.
-		if uniqueSingleColumn(p, add) {
-			add.DeferNotNull = true
-			p.Changes[i] = add
-
-			continue
-		}
-
 		add.Backfill = d.Zero(add.Column.Type)
 
 		values := p.values[add.Column.Type]
@@ -55,6 +43,23 @@ func Backfill(d Dialect, p *Plan) {
 
 		if add.Backfill == "" && len(values) > 0 {
 			add.Backfill = "'" + strings.ReplaceAll(values[0], "'", "''") + "'"
+		}
+
+		// A single-column unique NOT NULL column filled with a constant zero
+		// gives every existing row the same value, so the unique constraint
+		// fails on the duplicate the DEFAULT itself wrote (#304). Use the same
+		// add-NULL-then-SET-NOT-NULL shape as a foreign key and let the file
+		// fill distinct values in between. The deferral applies only when the
+		// fill is one literal shared by every row: per-row generators such as
+		// gen_random_uuid() already yield distinct values and keep the normal
+		// backfill path (#369 review). Partial unique indexes are excluded in
+		// uniqueSingleColumn because rows outside their predicate cannot collide.
+		if uniqueSingleColumn(p, add) && constantZeroFill(add.Backfill) {
+			add.DeferNotNull = true
+			add.Backfill = ""
+			p.Changes[i] = add
+
+			continue
 		}
 
 		p.Changes[i] = add
@@ -77,7 +82,10 @@ func referenced(p *Plan, add AddColumn) (Ref, bool) {
 // uniqueSingleColumn reports whether add's column is the only column of a
 // unique constraint or unique index the plan adds. A composite unique key can
 // still distinguish rows through its other columns after a zero fill, so only
-// the single-column case needs the deferred fill shape (#304).
+// the single-column case needs the deferred fill shape (#304). A partial
+// unique index (Index.Where) constrains only rows matching its predicate, so
+// rows outside it cannot collide on the shared zero and it keeps the normal
+// backfill path (#369 review).
 func uniqueSingleColumn(p *Plan, add AddColumn) bool {
 	for _, c := range p.Changes {
 		switch k := c.(type) {
@@ -87,7 +95,8 @@ func uniqueSingleColumn(p *Plan, add AddColumn) bool {
 				return true
 			}
 		case CreateIndex:
-			if k.Table == add.Table && k.Index.Unique && len(k.Index.Parts) == 1 &&
+			if k.Table == add.Table && k.Index.Unique && k.Index.Where == "" &&
+				len(k.Index.Parts) == 1 &&
 				k.Index.Parts[0].Column == add.Column.Name {
 				return true
 			}
@@ -95,6 +104,15 @@ func uniqueSingleColumn(p *Plan, add AddColumn) bool {
 	}
 
 	return false
+}
+
+// constantZeroFill reports whether a backfill expression is one literal value
+// every existing row receives. Dialect.Zero returns literal zeros for the
+// scalar types (” , 0, false, 'null', ...) but per-row generators as function
+// calls (gen_random_uuid()); the deferred unique shape is only needed for the
+// former, because a generator already makes the values distinct (#369 review).
+func constantZeroFill(backfill string) bool {
+	return !strings.Contains(backfill, "(")
 }
 
 // unquote reads a name written in double quotes, with a quote in it doubled.

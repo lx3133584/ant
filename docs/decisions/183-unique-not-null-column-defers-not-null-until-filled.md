@@ -8,7 +8,7 @@ issues: [304]
 related: [52, 131]
 changed_by: []
 code: [schema/change.go, schema/script.go, dialect/postgres/ddl.go]
-tests: [tests/features/migrations/unique_not_null_test.go]
+tests: [tests/features/migrations/unique_not_null_test.go, schema/script_304_test.go]
 ---
 # 183. A new unique NOT NULL column is added NULL and filled before NOT NULL
 
@@ -25,3 +25,12 @@ A composite unique key whose new column is one of several keeps the zero-fill pa
 ## Tests
 
 `tests/features/migrations/unique_not_null_test.go` (`TestNewUniqueNotNullColumnOnRows`, PostgreSQL via `fixture.Each`) reproduces #304 with two existing rows: the generated file must contain the nullable `ADD COLUMN "nick" text;` and `SET NOT NULL` in that order before `UNIQUE ("nick")`, with no `DEFAULT ''`; applying the unfilled skeleton fails with "contains null values"; rewriting the file to `UPDATE unique_nicks SET nick = name` before `SET NOT NULL` applies cleanly, reports `No drift`, and stores the distinct fills `alice`, `bob`. The decision-131 foreign-key test (`TestNewRequiredForeignKeyColumn`) stays green.
+
+## Review boundaries (PR #369, 2026-12-09)
+
+Two cases the first implementation over-matched, both raised in review and covered by tests:
+
+- **Per-row generators are not constant zero fills.** `Dialect.Zero("uuid")` is `gen_random_uuid()`, a function call that gives every existing row its own distinct value, so a unique `uuid` NOT NULL column added to a populated table already works on main via the normal backfill path. The deferral now requires `constantZeroFill(backfill)` — the fill expression is a literal shared by every row (the scalar zeros `''`, `0`, `false`, `'null'`, `'{}'`, bit strings, …); function-call expressions (`gen_random_uuid()`, `now()`) keep the ordinary `ADD COLUMN ... DEFAULT <expr>` + `DROP DEFAULT` path. `TestNewUniqueUUIDNotNullColumnOnRows` (PostgreSQL) pins the generated `... uuid NOT NULL DEFAULT gen_random_uuid()` shape and two distinct stored UUIDs; `TestConstantZeroFill` pins the classifier.
+- **Partial unique indexes are excluded.** A `CreateIndex` with `Index.Where != ""` constrains only rows matching the predicate; rows outside it cannot collide on the shared zero, so `uniqueSingleColumn` does not qualify it and it keeps the zero-fill path (`partial_unique_index_keeps_zero_fill`).
+
+The feature test also asserts the deferred-fill warning on its own `-- WARNING:` comment line (matching the exact `UPDATE <table> SET <col> = ...` text) instead of loose `Contains("UPDATE")`/`Contains("unique")` substrings that also match the SQL statements.

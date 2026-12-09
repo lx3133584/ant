@@ -467,6 +467,7 @@ Before changing a file, read the decisions about it.
 | `schema/retype_test.go` | [94](094-migrations-keep-a-columns-dependents-working-while-it.md) |
 | `schema/schema.go` | [51](051-modeling-added-for-migrations.md) [54](054-foreign-keys.md) [130](130-partitioning-is-part-of-the-table.md) [133](133-a-concurrent-build-clears-its-leftover.md) [174](174-drift-checks-the-views-that-view-models-read.md) |
 | `schema/script.go` | [11](011-migration-model.md) [94](094-migrations-keep-a-columns-dependents-working-while-it.md) [131](131-a-foreign-key-column-follows-its-target.md) [132](132-default-names-are-valid-and-distinct.md) [172](172-an-enum-value-renames-in-place.md) [183](183-unique-not-null-column-defers-not-null-until-filled.md) |
+| `schema/script_304_test.go` | [183](183-unique-not-null-column-defers-not-null-until-filled.md) |
 | `secure/secure.go` | [95](095-in-means-eq-and-other-value-rules.md) [105](105-read-mostly-registries-are-copy-on-write-snapshots.md) [109](109-numbers-inside-an-interface-read-as-json-number.md) |
 | `secure/secure_test.go` | [95](095-in-means-eq-and-other-value-rules.md) |
 | `sensitive.go` | [68](068-sensitive-values-are-wrapped-when-bound.md) |
