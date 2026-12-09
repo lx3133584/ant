@@ -1177,6 +1177,19 @@ func (b *schemaBuilder) pivot(m *meta.Model, r *meta.Relation, link meta.Link) e
 			)
 		}
 
+		// The join table is a model of its own, so it keeps that model's
+		// primary key (usually id). The pair still needs a unique key: the
+		// pivot insert's ON CONFLICT DO NOTHING then has a constraint to hit,
+		// and a repeated Link stores one pair instead of a second row (#296).
+		// A model-less pivot table gets the pair as its primary key below, and
+		// the relation may be configured from both sides.
+		if !pivotPairKeyExists(existing, p.Local, p.Foreign) {
+			existing.Uniques = append(existing.Uniques, &schema.Key{
+				Name:    schema.UniqueName(b.d, existing.Name, p.Local, p.Foreign),
+				Columns: []string{p.Local, p.Foreign},
+			})
+		}
+
 		return nil
 	}
 
@@ -1218,6 +1231,35 @@ func (b *schemaBuilder) pivot(m *meta.Model, r *meta.Relation, link meta.Link) e
 	b.out.Tables = append(b.out.Tables, t)
 
 	return nil
+}
+
+// pivotPairKeyExists reports whether t already constrains the pivot pair with a
+// primary key, unique constraint, or unique index. Column order does not matter:
+// a reverse-ordered key covers the same pair (the relation may be configured
+// from both sides with swapped local/foreign names).
+func pivotPairKeyExists(t *schema.Table, local, foreign string) bool {
+	pair := func(cols []string) bool {
+		if len(cols) != 2 {
+			return false
+		}
+
+		return (cols[0] == local && cols[1] == foreign) ||
+			(cols[0] == foreign && cols[1] == local)
+	}
+
+	if t.PrimaryKey != nil && pair(t.PrimaryKey.Columns) {
+		return true
+	}
+
+	if slices.ContainsFunc(t.Uniques, func(k *schema.Key) bool { return pair(k.Columns) }) {
+		return true
+	}
+
+	return slices.ContainsFunc(t.Indexes, func(i *schema.Index) bool {
+		return i.Unique && len(i.Parts) == 2 &&
+			((i.Parts[0].Column == local && i.Parts[1].Column == foreign) ||
+				(i.Parts[0].Column == foreign && i.Parts[1].Column == local))
+	})
 }
 
 // migrationsOf returns the migration support that options give, with

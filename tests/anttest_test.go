@@ -105,3 +105,28 @@ func TestConformanceAnttestLoadKeylessRowAfterKeys(t *testing.T) {
 		require.Greater(t, bob.ID, int64(1))
 	})
 }
+
+// A row that sets no columns takes every default: DEFAULT VALUES, or VALUES ()
+// on MySQL and MariaDB (#383).
+func TestLoadARowOfDefaults(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		_, err := target.DB.ExecContext(
+			t.Context(),
+			"CREATE TABLE settings (id "+serials[target.Name]+", theme VARCHAR(20) NOT NULL DEFAULT 'light')",
+		)
+		require.NoError(t, err)
+
+		app := openApp(t, target)
+
+		anttest.Load(t, app, fstest.MapFS{"settings.json": {Data: []byte(`[{}]`)}}, "settings.json")
+
+		var theme string
+
+		require.NoError(
+			t,
+			target.DB.QueryRowContext(t.Context(), "SELECT theme FROM settings").Scan(&theme),
+		)
+
+		require.Equal(t, "light", theme)
+	})
+}

@@ -167,7 +167,17 @@ func (c pivotChange) run(ctx context.Context, u *unit, to exec.Executor) error {
 		return ErrNoKey
 	}
 
-	_, err := u.s.runOn(ctx, to, pivotInsert(u.s.dialect, p, local, []any{foreign}))
+	jm, err := pivotJoinModel(u.s, p)
+	if err != nil {
+		return err
+	}
+
+	stmt, err := pivotInsert(u.s.dialect, p, jm, u.s.settings.timestamp(), local, []any{foreign})
+	if err != nil {
+		return err
+	}
+
+	_, err = u.s.runOn(ctx, to, stmt)
 
 	return err
 }
@@ -175,9 +185,129 @@ func (c pivotChange) run(ctx context.Context, u *unit, to exec.Executor) error {
 // pivotInsert adds join rows, skipping those already there: with ON CONFLICT DO
 // NOTHING, or, on a database with no such clause, a MERGE that inserts only
 // the pairs it does not find. A key given twice is added once.
-func pivotInsert(d dialect.Dialect, p *meta.Pivot, local any, foreign []any) qb.Statement {
+//
+// When the join table is a model of its own (#296), jm is that model and each
+// row is built from a fresh entity through the same field rules as Insert, so
+// the join model's timestamps, generated key and defaults are filled instead
+// of writing only the two key columns. jm is nil for the model-less pivot
+// table ant builds from the relation's two key columns.
+func pivotInsert(
+	d dialect.Dialect,
+	p *meta.Pivot,
+	jm *meta.Model,
+	now time.Time,
+	local any,
+	foreign []any,
+) (qb.Statement, error) {
+	keys := pivotUniqueKeys(foreign)
+
+	if len(keys) == 0 {
+		return &qb.Insert{Table: p.Table, Columns: []string{p.Local, p.Foreign}}, nil
+	}
+
+	if jm == nil {
+		rows := make([][]qb.Expr, 0, len(keys))
+
+		for _, key := range keys {
+			rows = append(rows, []qb.Expr{qb.Param{Value: local}, qb.Param{Value: key}})
+		}
+
+		columns := []string{p.Local, p.Foreign}
+
+		if dialect.Supports(d, dialect.OnConflict) {
+			return &qb.Insert{
+				Table:    p.Table,
+				Columns:  columns,
+				Rows:     rows,
+				Conflict: &qb.Conflict{},
+			}, nil
+		}
+
+		return pivotMergeStatement(p, columns, rows), nil
+	}
+
+	columns := insertColumns(jm, false)
+
+	// A database-assigned zero key is left out of the column list, as in
+	// createMany, so the database generates it. Probe one entity after the
+	// same stamping the rows get.
+	probe := reflect.New(jm.Type)
+	probePtr := unsafe.Pointer(probe.Pointer())
+
+	if err := fillPivotPair(jm, p, probePtr, local, keys[0]); err != nil {
+		return nil, err
+	}
+
+	stampPivotEntity(jm, probePtr, now)
+
+	// Refuse a zero key that nothing generates, as Insert does (decision 150),
+	// instead of inserting an empty key that later pairs collide on.
+	if err := zeroKey(jm, probePtr); err != nil {
+		return nil, err
+	}
+
+	if key := jm.Key(); key != nil && key.Generated && key.Value(probePtr).IsZero() {
+		columns = insertColumns(jm, true)
+	}
+
+	// Default-tagged fields of a fresh pivot entity stay zero and are never
+	// assigned; omit them so the column defaults apply on every dialect instead
+	// of emitting DEFAULT (rejected by SQLite's VALUES renderer and illegal in
+	// a SQL Server MERGE USING table-value constructor).
+	columns = pivotDropDefaultColumns(columns)
+
+	columnNames := make([]string, len(columns))
+
+	for i, f := range columns {
+		columnNames[i] = f.Column
+	}
+
+	block := newRowBlock(len(keys), len(columns))
+	rows := make([][]qb.Expr, len(keys))
+
+	for i, key := range keys {
+		entity := reflect.New(jm.Type)
+		ptr := unsafe.Pointer(entity.Pointer())
+
+		if err := fillPivotPair(jm, p, ptr, local, key); err != nil {
+			return nil, err
+		}
+
+		stampPivotEntity(jm, ptr, now)
+
+		rows[i] = block.row(i, columns, ptr)
+	}
+
+	if dialect.Supports(d, dialect.OnConflict) {
+		return &qb.Insert{
+			Table:    p.Table,
+			Columns:  columnNames,
+			Rows:     rows,
+			Conflict: &qb.Conflict{},
+		}, nil
+	}
+
+	return pivotMergeStatement(p, columnNames, rows), nil
+}
+
+// pivotDropDefaultColumns returns the columns without default-tagged fields.
+// It allocates a new slice instead of deleting from the shared model metadata.
+func pivotDropDefaultColumns(columns []*meta.Field) []*meta.Field {
+	kept := make([]*meta.Field, 0, len(columns))
+
+	for _, f := range columns {
+		if !f.Default {
+			kept = append(kept, f)
+		}
+	}
+
+	return kept
+}
+
+// pivotUniqueKeys drops repeated target keys while keeping their order.
+func pivotUniqueKeys(foreign []any) []any {
 	seen := make(map[any]struct{}, len(foreign))
-	rows := make([][]qb.Expr, 0, len(foreign))
+	keys := make([]any, 0, len(foreign))
 
 	for _, key := range foreign {
 		if _, twice := seen[key]; twice {
@@ -185,35 +315,133 @@ func pivotInsert(d dialect.Dialect, p *meta.Pivot, local any, foreign []any) qb.
 		}
 
 		seen[key] = struct{}{}
-		rows = append(rows, []qb.Expr{qb.Param{Value: local}, qb.Param{Value: key}})
+		keys = append(keys, key)
 	}
 
-	columns := []string{p.Local, p.Foreign}
+	return keys
+}
 
-	if dialect.Supports(d, dialect.OnConflict) {
-		return &qb.Insert{
-			Table:    p.Table,
-			Columns:  columns,
-			Rows:     rows,
-			Conflict: &qb.Conflict{},
+// pivotMergeStatement renders the SQL Server path: a MERGE whose ON matches the
+// pair and whose only action inserts the full row when the pair is absent.
+func pivotMergeStatement(p *meta.Pivot, columns []string, rows [][]qb.Expr) *qb.Merge {
+	const source = "ant_pairs"
+
+	pairColumns := []string{p.Local, p.Foreign}
+	on := make([]qb.Cond, len(pairColumns))
+	sourceColumns := make([]qb.Expr, len(columns))
+
+	for i, c := range pairColumns {
+		on[i] = qb.Compare{
+			Left:  qb.Column{Table: p.Table, Name: c},
+			Op:    qb.OpEq,
+			Right: qb.Column{Alias: source, Name: c},
 		}
 	}
 
-	const source = "ant_pairs"
-
-	on := make([]qb.Cond, len(columns))
-	values := make([]qb.Expr, len(columns))
-
 	for i, c := range columns {
-		values[i] = qb.Column{Alias: source, Name: c}
-		on[i] = qb.Compare{Left: qb.Column{Table: p.Table, Name: c}, Op: qb.OpEq, Right: values[i]}
+		sourceColumns[i] = qb.Column{Alias: source, Name: c}
 	}
 
 	return &qb.Merge{
-		Table:   p.Table,
-		Using:   qb.Source{Values: &qb.Values{Columns: columns, Rows: rows}, Alias: source},
-		On:      on,
-		Actions: []qb.MergeAction{{Columns: columns, Values: values}},
+		Table: p.Table,
+		Using: qb.Source{Values: &qb.Values{Columns: columns, Rows: rows}, Alias: source},
+		On:    on,
+		Actions: []qb.MergeAction{{
+			Columns: columns,
+			Values:  sourceColumns,
+		}},
+	}
+}
+
+// fillPivotPair writes the owner and target keys into the join model's pair
+// columns. The pivot names the columns; the model fields carry the Go types.
+func fillPivotPair(m *meta.Model, p *meta.Pivot, entity unsafe.Pointer, local, foreign any) error {
+	if f := m.Column(p.Local); f != nil {
+		if err := setPivotField(f, entity, local); err != nil {
+			return fmt.Errorf("pivot %s column %s: %w", p.Table.Name, p.Local, err)
+		}
+	}
+
+	if f := m.Column(p.Foreign); f != nil {
+		if err := setPivotField(f, entity, foreign); err != nil {
+			return fmt.Errorf("pivot %s column %s: %w", p.Table.Name, p.Foreign, err)
+		}
+	}
+
+	return nil
+}
+
+func setPivotField(f *meta.Field, entity unsafe.Pointer, value any) error {
+	rv := reflect.ValueOf(value)
+	if !rv.IsValid() {
+		return fmt.Errorf("cannot assign nil to %s", f.Column)
+	}
+
+	target := f.Value(entity)
+
+	if rv.Type().AssignableTo(f.Type) {
+		target.Set(rv)
+
+		return nil
+	}
+
+	if rv.Type().ConvertibleTo(f.Type) {
+		target.Set(rv.Convert(f.Type))
+
+		return nil
+	}
+
+	// A nullable pair column is often a pointer field (*int64, *string).
+	// Allocate the pointer and set the converted key on its element.
+	if f.Type.Kind() == reflect.Pointer {
+		elem := f.Type.Elem()
+
+		ev := rv
+		if !ev.Type().AssignableTo(elem) {
+			if !ev.Type().ConvertibleTo(elem) {
+				return fmt.Errorf(
+					"column %s is %s but the relation key is %T",
+					f.Column,
+					f.Type,
+					value,
+				)
+			}
+
+			ev = ev.Convert(elem)
+		}
+
+		ptr := reflect.New(elem)
+		ptr.Elem().Set(ev)
+		target.Set(ptr)
+
+		return nil
+	}
+
+	return fmt.Errorf("column %s is %s but the relation key is %T", f.Column, f.Type, value)
+}
+
+// stampPivotEntity fills the system-managed values a normal Insert stamps for
+// a join-model row written through the pivot path. Link stays a direct write
+// and does not run the join model's hooks, as for a model-less pivot table.
+func stampPivotEntity(m *meta.Model, entity unsafe.Pointer, now time.Time) {
+	if v := m.Version; v != nil && v.Value(entity).IsZero() {
+		v.Value(entity).SetInt(1)
+	}
+
+	for _, f := range []*meta.Field{m.Created, m.Updated} {
+		if f != nil && f.Value(entity).IsZero() {
+			setTime(f, entity, now)
+		}
+	}
+
+	if d := m.Discriminator; d != nil && d.Value(entity).IsZero() {
+		d.Value(entity).Set(reflect.ValueOf(m.DiscriminatorValue))
+	}
+
+	for _, f := range m.Keys {
+		if f.Generator != nil && f.Value(entity).IsZero() {
+			f.Generator(entity)
+		}
 	}
 }
 

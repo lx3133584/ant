@@ -54,9 +54,10 @@ func Isolate[DB any](t testing.TB, db *DB) *DB {
 //
 // Files load in the order given, so parents go first. Rows are written as they are,
 // with no hooks, defaults from Go, or timestamps. A nested object or array is
-// stored as JSON text. Names are quoted for the context's database, and a value
-// must be in a form that database reads: MySQL and MariaDB take a time as
-// "2026-01-01 00:00:00", which the others read too, and not with T and Z.
+// stored as JSON text, and an empty object, {}, is a row of the table's defaults.
+// Names are quoted for the context's database, and a value must be in a form that
+// database reads: MySQL and MariaDB take a time as "2026-01-01 00:00:00", which
+// the others read too, and not with T and Z.
 //
 // A file may give the keys the database would generate. The next row a test
 // inserts takes a key past them on every database: on PostgreSQL, Load moves a
@@ -259,6 +260,14 @@ func advanceSequences(
 // insertRow writes one row's INSERT, with names quoted as d quotes them: a
 // double quote is a string to MySQL and MariaDB, which quote with backticks.
 func insertRow(d dialect.Dialect, table string, row map[string]any) (string, []any, error) {
+	if len(row) == 0 {
+		if dialect.SyntaxOf(d).EmptyValues {
+			return "INSERT INTO " + d.Quote(table) + " () VALUES ()", nil, nil
+		}
+
+		return "INSERT INTO " + d.Quote(table) + " DEFAULT VALUES", nil, nil
+	}
+
 	columns := make([]string, 0, len(row))
 
 	for column := range row {
