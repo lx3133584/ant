@@ -133,6 +133,7 @@ func assertDeferredWarning(t *testing.T, text string) {
 		warningLine,
 		"the deferred-unique warning must be emitted as a comment line",
 	)
+
 	require.Contains(t, warningLine, "-- WARNING:")
 	require.Contains(t, warningLine, "UPDATE unique_nicks SET nick = ...")
 }
@@ -174,6 +175,7 @@ func TestNewUniqueNotNullColumnOnRows(t *testing.T) {
 		require.GreaterOrEqual(t, enforce, 0, "NOT NULL enforcement missing")
 		require.GreaterOrEqual(t, addUnique, 0, "unique constraint missing")
 		require.Less(t, addCol, enforce, "ADD COLUMN must precede NOT NULL enforcement")
+
 		require.Less(
 			t,
 			enforce,
