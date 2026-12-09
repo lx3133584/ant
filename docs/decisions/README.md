@@ -385,8 +385,8 @@ Before changing a file, read the decisions about it.
 | `dialect/mysql/inspect.go` | [198](198-mysql-ddl-files-run-without-a-transaction.md) |
 | `dialect/mysql/migrations.go` | [195](195-migrations-run-on-every-database.md) [196](196-column-types-per-database.md) |
 | `dialect/mysql/migrations_test.go` | [198](198-mysql-ddl-files-run-without-a-transaction.md) |
-| `dialect/mysql/mysql.go` | [13](013-mariadb-shares-the-mysql-package.md) [71](071-dependencies-stay-out-of-the-root-package.md) [74](074-dialects-state-their-differences.md) [75](075-generated-values-without-returning.md) [85](085-mysql-reads-the-table-it-writes-through-a-derived-table.md) [140](140-an-update-that-changed-nothing-is-checked-against-the-row.md) [152](152-open-refuses-values-the-driver-cannot-take.md) [164](164-explain-reads-each-databases-plan-statement.md) [189](189-copies-of-a-grouped-expression-are-one-expression.md) [190](190-arithmetic-on-integers-stays-integer.md) |
-| `dialect/mysql/mysql_test.go` | [13](013-mariadb-shares-the-mysql-package.md) |
+| `dialect/mysql/mysql.go` | [13](013-mariadb-shares-the-mysql-package.md) [71](071-dependencies-stay-out-of-the-root-package.md) [74](074-dialects-state-their-differences.md) [75](075-generated-values-without-returning.md) [85](085-mysql-reads-the-table-it-writes-through-a-derived-table.md) [140](140-an-update-that-changed-nothing-is-checked-against-the-row.md) [152](152-open-refuses-values-the-driver-cannot-take.md) [164](164-explain-reads-each-databases-plan-statement.md) [180](180-one-kind-tells-a-handler-what-an-error-is.md) [189](189-copies-of-a-grouped-expression-are-one-expression.md) [190](190-arithmetic-on-integers-stays-integer.md) |
+| `dialect/mysql/mysql_test.go` | [13](013-mariadb-shares-the-mysql-package.md) [180](180-one-kind-tells-a-handler-what-an-error-is.md) |
 | `dialect/mysql/runner.go` | [198](198-mysql-ddl-files-run-without-a-transaction.md) [202](202-ensuredeleted-drops-children-first-and-wipe-runs-on-one-connection.md) |
 | `dialect/mysql/split.go` | [198](198-mysql-ddl-files-run-without-a-transaction.md) |
 | `dialect/postgres/array_test.go` | [43](043-database-specific-helpers.md) |
@@ -536,6 +536,7 @@ Before changing a file, read the decisions about it.
 | `tests/features/developer_tooling/errors_test.go` | [45](045-errors-are-classified-not-wrapped.md) [69](069-errors-carry-their-sql.md) [180](180-one-kind-tells-a-handler-what-an-error-is.md) |
 | `tests/features/developer_tooling/interceptor_test.go` | [46](046-interceptors.md) |
 | `tests/features/developer_tooling/logging_test.go` | [46](046-interceptors.md) |
+| `tests/features/developer_tooling/mysql_error_kind_test.go` | [180](180-one-kind-tells-a-handler-what-an-error-is.md) |
 | `tests/features/developer_tooling/sensitive_test.go` | [68](068-sensitive-values-are-wrapped-when-bound.md) [146](146-ne-matches-null-as-go-does.md) |
 | `tests/features/fixture/fixture.go` | [26](026-feature-examples-run-on-postgresql-only.md) |
 | `tests/features/keys_and_identity/generated_key_test.go` | [19](019-a-zero-generated-key-means-assign-one.md) |
