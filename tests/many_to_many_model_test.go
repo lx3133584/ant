@@ -290,3 +290,145 @@ type pivotSQLiteDB struct {
 	Targets ant.Table[pivotSQLiteTarget]
 	Joins   ant.Table[pivotSQLiteJoin]
 }
+
+// #296 review: SyncLinks and Toggle reach the same modelled-join insert path
+// as Link (pivotInsert with the join model), so each needs a case that asserts
+// the join model's own columns are filled, not just the pair.
+func TestConformanceManyToManyThroughModelSyncAndToggle(t *testing.T) {
+	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		db, err := ant.Open[pivotModelDB](ctx, target.Dialect, target.DSN, ant.WithTracking(false))
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		ann := &pivotModelStudent{Name: "Ann"}
+		math := &pivotModelCourse{Title: "Math"}
+		art := &pivotModelCourse{Title: "Art"}
+		music := &pivotModelCourse{Title: "Music"}
+
+		require.NoError(t, db.Students.Insert(ctx, ann))
+		require.NoError(t, db.Courses.Insert(ctx, math, art, music))
+
+		gradesFor := func(studentID int64) []*pivotModelGrade {
+			rows, err := db.Grades.NoTracking().Where(
+				ant.Eq(&PivotModelGrades.StudentID, studentID),
+			).All(ctx)
+			require.NoError(t, err)
+
+			return rows
+		}
+
+		t.Run("SyncLinks makes the modelled pair set exact", func(t *testing.T) {
+			require.NoError(t, ant.Link(ctx, db, ann, &PivotModelStudents.Grades, math))
+			require.NoError(t, ant.SyncLinks(ctx, db, ann, &PivotModelStudents.Grades, math, art))
+
+			rows := gradesFor(ann.ID)
+			require.Len(t, rows, 2)
+
+			pairs := map[int64]bool{}
+
+			for _, g := range rows {
+				pairs[g.CourseID] = true
+				require.NotZero(t, g.ID, "SyncLinks must assign the join model key")
+				require.False(t, g.CreatedAt.IsZero(), "SyncLinks must stamp the join model CreatedAt")
+				require.False(t, g.UpdatedAt.IsZero(), "SyncLinks must stamp the join model UpdatedAt")
+			}
+
+			require.True(t, pairs[math.ID])
+			require.True(t, pairs[art.ID])
+
+			// An empty target list removes every pair for the owner.
+			require.NoError(t, ant.SyncLinks(ctx, db, ann, &PivotModelStudents.Grades))
+			require.Empty(t, gradesFor(ann.ID))
+		})
+
+		t.Run("Toggle adds and removes modelled pairs", func(t *testing.T) {
+			require.NoError(t, ant.Link(ctx, db, ann, &PivotModelStudents.Grades, math))
+			require.NoError(t, ant.Toggle(ctx, db, ann, &PivotModelStudents.Grades, math, art))
+
+			rows := gradesFor(ann.ID)
+			require.Len(t, rows, 1)
+
+			require.Equal(
+				t,
+				art.ID,
+				rows[0].CourseID,
+				"Toggle removes the linked math pair and adds the art pair",
+			)
+
+			require.NotZero(t, rows[0].ID)
+			require.False(t, rows[0].CreatedAt.IsZero(), "Toggle must stamp the join model CreatedAt")
+
+			require.NoError(t, ant.Toggle(ctx, db, ann, &PivotModelStudents.Grades, art))
+			require.Empty(t, gradesFor(ann.ID))
+		})
+	})
+}
+
+// #296 review: the tracked SaveChanges path (pivotChange.run in unit.go) must
+// insert through the modelled join too, filling its key and timestamps, and
+// must remove pivots for relations detached from the tracked slice.
+func TestConformanceManyToManyThroughModelTrackedSave(t *testing.T) {
+	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		// Tracking stays enabled (the default) so ant.Session reconciles the
+		// loaded relation slice through pivotChange.
+		db, err := ant.Open[pivotModelDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		ann := &pivotModelStudent{Name: "Ann"}
+		math := &pivotModelCourse{Title: "Math"}
+		art := &pivotModelCourse{Title: "Art"}
+		music := &pivotModelCourse{Title: "Music"}
+
+		require.NoError(t, db.Students.Insert(ctx, ann))
+		require.NoError(t, db.Courses.Insert(ctx, math, art, music))
+
+		require.NoError(t, ant.SyncLinks(ctx, db, ann, &PivotModelStudents.Grades, math, art))
+
+		session := ant.Session(db)
+		got, err := session.Students.Include(
+			&PivotModelStudents.Grades,
+			func(q *ant.Query[pivotModelCourse]) *ant.Query[pivotModelCourse] {
+				return q.OrderBy(&PivotModelCourses.Title)
+			},
+		).Find(ctx, ann.ID)
+		require.NoError(t, err)
+		require.Len(t, got.Grades, 2)
+
+		// Replace the tracked set: keep Math, drop Art, add Music.
+		got.Grades = []pivotModelCourse{*math, *music}
+		require.NoError(t, session.SaveChanges(ctx))
+
+		rows, err := db.Grades.NoTracking().Where(
+			ant.Eq(&PivotModelGrades.StudentID, ann.ID),
+		).All(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+
+		pairs := map[int64]bool{}
+
+		for _, g := range rows {
+			pairs[g.CourseID] = true
+			require.NotZero(t, g.ID, "tracked SaveChanges must assign the join model key")
+			require.False(t, g.CreatedAt.IsZero(), "tracked pivot insert must stamp CreatedAt")
+			require.False(t, g.UpdatedAt.IsZero(), "tracked pivot insert must stamp UpdatedAt")
+		}
+
+		require.True(t, pairs[math.ID])
+		require.True(t, pairs[music.ID])
+		require.False(t, pairs[art.ID], "the detached Art pivot must be removed")
+
+		// Removing a link never deletes the target course.
+		artCount, err := db.Courses.Where(ant.Eq(&PivotModelCourses.ID, art.ID)).Count(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, artCount)
+	})
+}
