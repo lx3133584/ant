@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"net"
 
 	"github.com/skudra-go/ant/dialect"
@@ -183,4 +184,68 @@ func kindOfState(state string) ErrorKind {
 	}
 
 	return KindInternal
+}
+
+// SafeErrorText describes err for logs and traces without data the database
+// may quote in its own message. Driver errors for a duplicate key, a value too
+// long or a conversion failure embed the offending bound value, so copying
+// err.Error() into a log line or a span can leak a .Sensitive() column even
+// when the statement arguments are hidden (#424). The classified SQLSTATE and
+// error kind carry what an operator needs to act on; the statement itself is
+// logged separately with placeholders. Callers that explicitly opt into values
+// (LogValues, or the otel equivalent) may use err.Error() instead.
+func SafeErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	if state := safeSQLState(SQLState(err)); state != "" {
+		return fmt.Sprintf("database error: SQLSTATE %s (%s)", state, kindLabel(KindOf(err)))
+	}
+
+	return "database error (" + kindLabel(KindOf(err)) + ")"
+}
+
+// safeSQLState accepts only the shape of a SQLSTATE code (2-5 uppercase
+// letters and digits). SQLSTATE is a fixed code, never free text; validating
+// it keeps a third-party driver's SQLState() method from injecting a message or
+// line breaks into a log record through the one dynamic fragment SafeErrorText
+// prints. An invalid value is dropped rather than rendered.
+func safeSQLState(state string) string {
+	if len(state) < 2 || len(state) > 5 {
+		return ""
+	}
+
+	for _, r := range state {
+		isDigit := r >= '0' && r <= '9'
+
+		isUpper := r >= 'A' && r <= 'Z'
+		if !isDigit && !isUpper {
+			return ""
+		}
+	}
+
+	return state
+}
+
+// kindLabel is the stable, value-free name SafeErrorText uses for a kind. It
+// stays separate from any String method so the rendered text is not tied to a
+// formatter change.
+func kindLabel(k ErrorKind) string {
+	switch k {
+	case KindNotFound:
+		return "not found"
+	case KindInvalid:
+		return "invalid"
+	case KindConflict:
+		return "conflict"
+	case KindRetry:
+		return "retryable"
+	case KindUnavailable:
+		return "unavailable"
+	case KindCanceled:
+		return "canceled"
+	default:
+		return "internal"
+	}
 }
