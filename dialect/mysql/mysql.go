@@ -6,6 +6,7 @@ package mysql
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -88,10 +89,8 @@ type impl struct {
 func (d impl) Name() string     { return d.name }
 func (impl) DriverName() string { return "mysql" }
 
-// CheckDSN refuses a data source name without parseTime. The driver returns
-// DATE and TIMESTAMP as []byte unless it is set, and ant maps those columns to
-// time.Time, so without it the writes succeed and the first read of such a
-// column fails with a scan error that names neither the setting nor the fix.
+// CheckDSN requires parseTime for scanning time columns and a fixed UTC
+// location for binding them.
 func (impl) CheckDSN(dsn string) error {
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
@@ -104,6 +103,19 @@ func (impl) CheckDSN(dsn string) error {
 				"without it the driver returns time columns as []byte, " +
 				"and every read of one fails to scan",
 		)
+	}
+
+	if cfg.Loc != time.UTC {
+		at := time.Unix(0, 0).In(cfg.Loc)
+		_, offset := at.Zone()
+		start, end := at.ZoneBounds()
+
+		if cfg.Loc == time.Local || offset != 0 || !start.IsZero() || !end.IsZero() {
+			return errors.New(
+				"ant: mysql: omit loc or set loc=UTC in the data source name; " +
+					"the driver uses this location to write and read time columns",
+			)
+		}
 	}
 
 	return nil
