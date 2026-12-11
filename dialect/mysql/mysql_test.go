@@ -94,3 +94,49 @@ func TestOpenRefusesADSWithoutParseTime(t *testing.T) {
 		t.Fatalf("the error must name the setting, got %v", err)
 	}
 }
+
+func TestCheckDSNRequiresUTCLocation(t *testing.T) {
+	const dsn = "root@unix(/tmp/mysql.sock)/db?parseTime=true"
+
+	for _, db := range []dialect.Dialect{Dialect, MariaDB} {
+		t.Run(db.Name(), func(t *testing.T) {
+			checker := db.(dialect.DSNChecker)
+
+			for _, utc := range []string{"", "&loc=UTC", "&loc=Etc%2FUTC"} {
+				if err := checker.CheckDSN(dsn + utc); err != nil {
+					t.Errorf("UTC location %q should be accepted: %v", utc, err)
+				}
+			}
+
+			for _, local := range []string{"&loc=Local", "&loc=Asia%2FTokyo", "&loc=Etc%2FGMT-2", "&loc=Europe%2FLondon"} {
+				err := checker.CheckDSN(dsn + local)
+				if err == nil || !strings.Contains(err.Error(), "loc=UTC") {
+					t.Errorf(
+						"location %q should be rejected with a loc=UTC hint, got %v",
+						local,
+						err,
+					)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenRefusesNonFixedUTCLocation(t *testing.T) {
+	type appDB struct {
+		ant.Context
+	}
+
+	const dsn = "user@tcp(127.0.0.1:1)/db?parseTime=true&loc="
+
+	for _, d := range []dialect.Dialect{Dialect, MariaDB} {
+		for _, location := range []string{"Local", "Europe%2FLondon"} {
+			t.Run(d.Name()+"/"+location, func(t *testing.T) {
+				_, err := ant.Open[appDB](t.Context(), d, dsn+location)
+				if err == nil || !strings.Contains(err.Error(), "loc=UTC") {
+					t.Fatalf("Open must reject the location before connecting: %v", err)
+				}
+			})
+		}
+	}
+}

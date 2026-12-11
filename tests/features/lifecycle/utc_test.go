@@ -113,6 +113,36 @@ func TestTimesReadBackInUTC(t *testing.T) {
 	})
 }
 
+func TestNullableTimeAggregatesReadBackInUTC(t *testing.T) {
+	at := time.Date(2026, 11, 14, 23, 29, 49, 978013000, time.UTC)
+
+	fixture.RunWith(t, momentsDDL, func(t *testing.T, db *MomentsDB) {
+		ctx := t.Context()
+		row := &Moment{At: at, Maybe: &at, Ats: []time.Time{at}}
+		require.NoError(t, db.Moments.Insert(ctx, row))
+
+		latest, err := ant.MaxOf(ctx, db.Moments.Query(), &Moments.Maybe)
+		require.NoError(t, err)
+		require.NotNil(t, latest)
+		require.True(t, at.Equal(*latest))
+		require.Same(t, time.UTC, latest.Location())
+
+		earliest, err := ant.MinOf(ctx, db.Moments.Limit(1), &Moments.Maybe)
+		require.NoError(t, err)
+		require.NotNil(t, earliest)
+		require.True(t, at.Equal(*earliest))
+		require.Same(t, time.UTC, earliest.Location())
+
+		empty, err := ant.MaxOf(
+			ctx,
+			db.Moments.Where(ant.Eq(&Moments.ID, row.ID+1)),
+			&Moments.Maybe,
+		)
+		require.NoError(t, err)
+		require.Nil(t, empty)
+	})
+}
+
 // A NULL is not a time, and a time.Time field cannot hold one: database/sql
 // says so in its own words, naming the column, rather than ant giving a zero
 // time. A field that may be NULL is a pointer or an sql.Null.

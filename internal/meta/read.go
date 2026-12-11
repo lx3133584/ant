@@ -47,7 +47,9 @@ func (f *Field) DriverOnly() bool { return f.driverOnly }
 //   - a float64, *float64 or sql.Null[float64], from the text of an interval, as
 //     its nanoseconds, as AVG of an interval column gives one;
 //   - a map with string keys, from JSON, its numbers in interfaces as
-//     json.Number, as ant.JSON reads them.
+//     json.Number, as ant.JSON reads them;
+//   - a named bool, a pointer to one and sql.Null of one, from the int64 MySQL,
+//     MariaDB and SQLite return for a boolean column.
 func ReaderFor(t reflect.Type) func(unsafe.Pointer) any {
 	if read, ok := readers[t]; ok {
 		return read
@@ -60,9 +62,31 @@ func ReaderFor(t reflect.Type) func(unsafe.Pointer) any {
 		return func(p unsafe.Pointer) any { return &bytesPointerDest{t: t.Elem(), p: p} }
 	case jsonMap(t):
 		return func(p unsafe.Pointer) any { return &mapDest{t: t, p: p} }
+	case namedBool(t):
+		return func(p unsafe.Pointer) any { return (*bool)(p) }
+	case t.Kind() == reflect.Pointer && namedBool(t.Elem()):
+		return func(p unsafe.Pointer) any { return (**bool)(p) }
+	case nullOfNamedBool(t):
+		return func(p unsafe.Pointer) any { return (*sql.Null[bool])(p) }
 	}
 
 	return nil
+}
+
+// nullOfNamedBool reports whether t is sql.Null of a named bool, which is laid
+// out as an sql.Null[bool].
+func nullOfNamedBool(t reflect.Type) bool {
+	return t.PkgPath() == "database/sql" && strings.HasPrefix(t.Name(), "Null[") &&
+		namedBool(t.Field(0).Type)
+}
+
+// namedBool reports whether t is a named bool, such as type Active bool. It is
+// laid out as a bool, so it is read as one: database/sql converts a bool from
+// the int64 MySQL, MariaDB and SQLite return for a boolean column, but not a
+// named bool. A type that scans itself does what it says.
+func namedBool(t reflect.Type) bool {
+	return t.Kind() == reflect.Bool && t != boolType &&
+		!reflect.PointerTo(t).Implements(scannerType)
 }
 
 var readers = map[reflect.Type]func(unsafe.Pointer) any{
@@ -123,6 +147,7 @@ var readers = map[reflect.Type]func(unsafe.Pointer) any{
 }
 
 var (
+	boolType     = reflect.TypeFor[bool]()
 	bytesType    = reflect.TypeFor[[]byte]()
 	rawBytesType = reflect.TypeFor[sql.RawBytes]()
 )
