@@ -1,11 +1,13 @@
 package ant_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"syscall"
 	"testing"
@@ -142,4 +144,42 @@ func TestKindOfForeignKeyAnyStatementIsConflict(t *testing.T) {
 
 		require.Equal(t, ant.KindConflict, ant.KindOf(err), statement)
 	}
+}
+
+// String names the kind, so a log line says "kind=Invalid" rather than
+// "kind=2", and a dashboard can group on a name that does not move when a
+// kind is added.
+func TestErrorKindString(t *testing.T) {
+	for _, test := range []struct {
+		kind ant.ErrorKind
+		want string
+	}{
+		{ant.KindInternal, "Internal"},
+		{ant.KindNotFound, "NotFound"},
+		{ant.KindInvalid, "Invalid"},
+		{ant.KindConflict, "Conflict"},
+		{ant.KindRetry, "Retry"},
+		{ant.KindUnavailable, "Unavailable"},
+		{ant.KindCanceled, "Canceled"},
+		// A number KindOf never returns keeps the number.
+		{ant.ErrorKind(7), "ErrorKind(7)"},
+	} {
+		require.Equal(t, test.want, test.kind.String())
+		require.Equal(t, test.want, fmt.Sprintf("%v", test.kind))
+	}
+
+	// %d still writes the number, for a caller that wants it.
+	require.Equal(t, "2", fmt.Sprintf("%d", ant.KindInvalid))
+}
+
+// A slog line shows the kind's name, which is the case issue 482 reports.
+func TestErrorKindInLogLine(t *testing.T) {
+	var line bytes.Buffer
+
+	logger := slog.New(slog.NewTextHandler(&line, nil))
+
+	logger.Error("request failed", "kind", ant.KindOf(ant.ErrPaging), "err", ant.ErrPaging)
+
+	require.Contains(t, line.String(), "kind=Invalid")
+	require.Contains(t, line.String(), "err=")
 }

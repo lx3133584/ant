@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	_ "modernc.org/sqlite" // driver "sqlite"
 
 	"github.com/skudra-go/ant/dialect/sqlite"
@@ -143,4 +145,17 @@ func TestUseTxHoldsNothingItCannotSettle(t *testing.T) {
 	if held() != 0 || observed != 0 {
 		t.Errorf("held %d, and %d observers ran", held(), observed)
 	}
+}
+
+// joinCleanup returns the error itself when the cleanup succeeded, and joins
+// the cleanup's error to it only when the cleanup failed.
+func TestJoinCleanupOnlyJoinsAFailedCleanup(t *testing.T) {
+	boom := errors.New("boom")
+
+	require.Equal(t, boom, joinCleanup(boom, nil), "a succeeded rollback keeps the error")
+
+	rollbackErr := errors.New("rollback failed")
+	err := joinCleanup(boom, rollbackErr)
+	require.ErrorIs(t, err, boom)
+	require.ErrorIs(t, err, rollbackErr)
 }

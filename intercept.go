@@ -58,11 +58,19 @@ func (l *logging) After(ctx context.Context, s *Statement, o Outcome) {
 
 	switch {
 	case o.Err != nil:
+		// The driver's message can quote a bound value, including a .Sensitive()
+		// one. Keep it only when the caller explicitly opted into values.
+		detail := SafeErrorText(o.Err)
+
+		if l.sensitive {
+			detail = o.Err.Error()
+		}
+
 		l.logger.LogAttrs(
 			ctx,
 			slog.LevelError,
 			"ant: statement failed",
-			append(attrs, slog.String("error", o.Err.Error()))...)
+			append(attrs, slog.String("error", detail))...)
 	case l.slow > 0 && o.Duration >= l.slow:
 		l.logger.LogAttrs(ctx, slog.LevelWarn, "ant: slow statement", attrs...)
 	default:
@@ -76,13 +84,16 @@ type LogOption func(*logging)
 // SlowThreshold logs statements at or over d at warning level.
 func SlowThreshold(d time.Duration) LogOption { return func(l *logging) { l.slow = d } }
 
-// LogValues includes argument values in logs. They are left out by default,
-// because they may be passwords or personal data.
+// LogValues includes argument values and the driver's full error text in logs.
+// Both are left out by default, because they may be passwords or personal
+// data: a database error can quote a bound value (a duplicate key, a bad
+// value). Without LogValues a failed statement logs SafeErrorText instead.
 func LogValues() LogOption { return func(l *logging) { l.sensitive = true } }
 
 // WithLogger logs every statement to logger: failures at error level, slow ones
-// at warning level, and the rest at debug level. Values are never logged unless
-// LogValues asks.
+// at warning level, and the rest at debug level. Argument values and the
+// driver's raw error text are never logged unless LogValues asks; failures log
+// the value-free SafeErrorText classification instead (#424).
 func WithLogger(logger *slog.Logger, options ...LogOption) Option {
 	l := &logging{logger: logger}
 

@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"net"
+	"strconv"
 
 	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/internal/exec"
@@ -88,6 +90,31 @@ const (
 	// KindCanceled is a request the client stopped waiting for.
 	KindCanceled
 )
+
+// String returns the kind's name, so a log line reads "kind=Invalid" and not
+// "kind=2". The name is the constant name without the Kind prefix, as a gRPC
+// status code prints. A number KindOf never returns keeps the number, so a
+// value that arrives from outside this file stays visible as ErrorKind(7).
+func (k ErrorKind) String() string {
+	switch k {
+	case KindInternal:
+		return "Internal"
+	case KindNotFound:
+		return "NotFound"
+	case KindInvalid:
+		return "Invalid"
+	case KindConflict:
+		return "Conflict"
+	case KindRetry:
+		return "Retry"
+	case KindUnavailable:
+		return "Unavailable"
+	case KindCanceled:
+		return "Canceled"
+	}
+
+	return "ErrorKind(" + strconv.Itoa(int(k)) + ")"
+}
 
 // KindOf returns the kind of err. It reads the driver's code where there is
 // one, and the sentinels ant returns itself. nil is KindInternal: there is no
@@ -183,4 +210,68 @@ func kindOfState(state string) ErrorKind {
 	}
 
 	return KindInternal
+}
+
+// SafeErrorText describes err for logs and traces without data the database
+// may quote in its own message. Driver errors for a duplicate key, a value too
+// long or a conversion failure embed the offending bound value, so copying
+// err.Error() into a log line or a span can leak a .Sensitive() column even
+// when the statement arguments are hidden (#424). The classified SQLSTATE and
+// error kind carry what an operator needs to act on; the statement itself is
+// logged separately with placeholders. Callers that explicitly opt into values
+// (LogValues, or the otel equivalent) may use err.Error() instead.
+func SafeErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	if state := safeSQLState(SQLState(err)); state != "" {
+		return fmt.Sprintf("database error: SQLSTATE %s (%s)", state, kindLabel(KindOf(err)))
+	}
+
+	return "database error (" + kindLabel(KindOf(err)) + ")"
+}
+
+// safeSQLState accepts only the shape of a SQLSTATE code (2-5 uppercase
+// letters and digits). SQLSTATE is a fixed code, never free text; validating
+// it keeps a third-party driver's SQLState() method from injecting a message or
+// line breaks into a log record through the one dynamic fragment SafeErrorText
+// prints. An invalid value is dropped rather than rendered.
+func safeSQLState(state string) string {
+	if len(state) < 2 || len(state) > 5 {
+		return ""
+	}
+
+	for _, r := range state {
+		isDigit := r >= '0' && r <= '9'
+
+		isUpper := r >= 'A' && r <= 'Z'
+		if !isDigit && !isUpper {
+			return ""
+		}
+	}
+
+	return state
+}
+
+// kindLabel is the stable, value-free name SafeErrorText uses for a kind. It
+// stays separate from any String method so the rendered text is not tied to a
+// formatter change.
+func kindLabel(k ErrorKind) string {
+	switch k {
+	case KindNotFound:
+		return "not found"
+	case KindInvalid:
+		return "invalid"
+	case KindConflict:
+		return "conflict"
+	case KindRetry:
+		return "retryable"
+	case KindUnavailable:
+		return "unavailable"
+	case KindCanceled:
+		return "canceled"
+	default:
+		return "internal"
+	}
 }

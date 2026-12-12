@@ -86,8 +86,11 @@ adults, err := db.Users.
   `_ "github.com/microsoft/go-mssqldb"`.
 - Dialects: `postgres.Dialect`, `mysql.Dialect`, `mysql.MariaDB`, `sqlite.Dialect`,
   `sqlserver.Dialect`, from `github.com/skudra-go/ant/dialect/<name>`.
-- DSN settings that matter: MySQL and MariaDB need `parseTime=true`,
-  and `ant.Open` refuses a DSN without it. SQLite wants
+- DSN settings that matter: MySQL and MariaDB need `parseTime=true`
+  and a fixed UTC `loc`. Omit `loc` to use the driver's UTC default.
+  `ant.Open` refuses `loc=Local` even on a UTC host. It also refuses
+  locations with seasonal offsets, such as `loc=Europe%2FLondon`.
+  SQLite wants
   `_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate`,
   and `ant.Open` refuses a DSN that does not set all three. The driver's
   `_busy_timeout` / `_timeout` shorthand is also accepted; empty values are not
@@ -184,6 +187,10 @@ not pointers. When the names don't fit, declare it with `b.HasMany`, `b.HasOne`,
 the same model (`Posts []Article` and `Edited []Article`) are `ErrNoForeignKey` until
 one sets `.ForeignKey`, because both would be guessed onto one key. A relation is not
 a column, so it can't go in `Where` or `OrderBy`.
+
+For a self-reference, use `HasOne(...).ForeignKey(...)` when the key is on the
+related row. Use `BelongsTo(...).ForeignKey(...)` when the key is on the owner
+such as a folder with `ParentID`.
 
 ## Queries
 
@@ -413,7 +420,9 @@ err = session.SaveChanges(ctx)
   `json:"-"`.
 - `SaveChanges` returns `ant.ErrConcurrency` when the row was deleted, or its
   version changed, since it was loaded. A version set on a loaded entity, such
-  as the one a client sent back, is the one checked.
+  as the one a client sent back, is the one checked. Global filters hold for its
+  updates and deletes too, so a key for a row the filter hides, such as another
+  tenant's, also gives `ErrConcurrency`, and an upsert's update skips that row.
 - Hooks are methods on the model: `BeforeInsert(ctx context.Context) error`,
   `AfterLoad`, `BeforeUpdate`, `BeforeDelete` and the rest. A query made in a hook
   must use the hook's `ctx`, or it fails with `ErrConcurrentUse`. That `ctx` is

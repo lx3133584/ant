@@ -2,11 +2,11 @@
 id: 170
 title: "InsertFrom takes a conflict clause, whose update overwrites only the mapped columns"
 area: writes
-status: active
+status: amended
 tags: [InsertFrom, WithConflict, OnConflict, DoUpdate, DoNothing, upsert, INSERT SELECT, sqlite, mysql]
 issues: [231]
 related: [38, 89]
-changed_by: []
+changed_by: [193]
 code: [upsert.go, dialect/render.go]
 tests: [tests/insert_from_conflict_test.go, dialect/insert_select_test.go, tests/features/writing/bulk_test.go]
 ---
@@ -14,6 +14,8 @@ tests: [tests/insert_from_conflict_test.go, dialect/insert_select_test.go, tests
 # 170. InsertFrom takes a conflict clause, whose update overwrites only the mapped columns
 
 **In short:** `InsertFrom(ctx, rows, ant.WithConflict(c))` writes `INSERT ... SELECT ... ON CONFLICT`, as `InsertMany` takes the same option. The default update overwrites only the columns the projection maps, and `DoUpdate` naming another is an error.
+
+> **Amended.** [Decision 193](193-insertfrom-fills-maintained-columns.md) supplies ant-maintained columns on insert when the projection leaves them out.
 
 ## Decision
 

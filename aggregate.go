@@ -3,8 +3,11 @@ package ant
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"strconv"
+	"unsafe"
 
+	"github.com/skudra-go/ant/internal/meta"
 	"github.com/skudra-go/ant/qb"
 )
 
@@ -34,9 +37,21 @@ func scalar[V any](ctx context.Context, b *builder, value Expr[V]) (V, error) {
 		return zero, err
 	}
 
+	return readAggregate[V](rows)
+}
+
+// readAggregate preserves NULL handling and normalizes the scanned value,
+// whose type is wrapped in sql.Null by the aggregate reader.
+func readAggregate[V any](rows *sql.Rows) (V, error) {
 	out, err := first[sql.Null[V]](rows)
 	if err != nil {
+		var zero V
+
 		return zero, err
+	}
+
+	if utc := meta.InUTC(reflect.TypeFor[V]()); out.Valid && utc != nil {
+		utc(unsafe.Pointer(&out.V))
 	}
 
 	return out.V, nil
@@ -239,12 +254,7 @@ func aggregateOf[T, V any](ctx context.Context, q *Query[T], value Expr[V]) (V, 
 		return zero, err
 	}
 
-	out, err := first[sql.Null[V]](rows)
-	if err != nil {
-		return zero, err
-	}
-
-	return out.V, nil
+	return readAggregate[V](rows)
 }
 
 // SumOf adds up a column over matching rows, giving the zero value of V if

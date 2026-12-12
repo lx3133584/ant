@@ -175,6 +175,10 @@ type Compare struct {
 	Left  Expr
 	Op    Op
 	Right Expr
+	// Decimal marks a compare whose value is a decimal, known from the type of
+	// the expression it was built on. A database that binds a decimal as text
+	// casts it where it meets an expression (Syntax.CastNumeric).
+	Decimal bool
 }
 
 // In tests membership in a list, or in a subquery if Sub is set.
@@ -274,7 +278,12 @@ func Aliased(c Cond, table *TableRef, alias string) Cond {
 
 	switch c := c.(type) {
 	case Compare:
-		return Compare{expr(c.Left), c.Op, expr(c.Right)}
+		return Compare{
+			Left:    expr(c.Left),
+			Op:      c.Op,
+			Right:   expr(c.Right),
+			Decimal: c.Decimal,
+		}
 	case In:
 		return In{expr(c.Left), aliasedExprs(c.Values, table, alias), c.Sub, c.Negate}
 	case Between:

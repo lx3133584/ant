@@ -16,7 +16,7 @@ ant runs on five databases. PostgreSQL has everything. The others run queries, w
 | Concurrency suite (`tests/concurrency`) | Yes | Yes | Yes | Yes | Yes |
 | Upsert | Yes | Yes | Yes | Yes | No |
 | `MERGE` | From 15 | No | No | No | Yes |
-| Row locks | Yes | Yes | `ForUpdate` only | Held by the transaction with `_txlock=immediate` | No |
+| Row locks | Yes | Yes | `ForUpdate`, `NoWait`, `SkipLocked` (InnoDB, 10.6+) | Held by the transaction with `_txlock=immediate` | No |
 | `FULL JOIN` | Yes | No | No | Yes | Yes |
 | Lateral joins | Yes | Yes | No | No | No |
 | `UpdateReturning` | Yes | No | No | Yes | Yes |
@@ -95,7 +95,7 @@ Error helpers mean the same everywhere. `ant.IsUniqueViolation` works on all fiv
 
 - Only pgx converts a slice, a map or a plain struct: a `[]string` to `text[]`, a map or a struct to `jsonb`. The MySQL, SQLite and SQL Server drivers take only what `database/sql` converts, so on those four `Open` refuses such a field, naming it, unless its type has a `driver.Valuer` and an `sql.Scanner`. `ant.JSON[T]` stores one as JSON on every database. A field that is only read, such as a `readonly` `map[string]any` from a JSON column, needs only to be read, which ant does (decision 152).
 
-- SQLite has no decimal type. A `decimal.Decimal` in a `NUMERIC` column with a fraction is stored as a `REAL`, so `SumOf` and `Sum` add floats there: 1.10 + 2.20 reads back as 3.3000000000000003. The other four databases add decimals exactly. On SQLite, keep money in integer cents, or in a `TEXT` column summed in Go.
+- SQLite has no decimal type. A `decimal.Decimal` in a `NUMERIC` column with a fraction is stored as a `REAL`, so `SumOf` and `Sum` add floats there: 1.10 + 2.20 reads back as 3.3000000000000003. The other four databases add decimals exactly. On SQLite, keep money in integer cents, or in a `TEXT` column summed in Go: a `TEXT` column compares as text, so a filter or `HAVING` on it orders lexically, with `"9"` past `"10"`. A `decimal.Decimal` argument compared with an expression, as in `HAVING` on a `Sum`, is written `CAST(? AS NUMERIC)`, because the driver binds the decimal's string `Value` as TEXT and an expression's result has no affinity to convert it (#384).
 - A `uint64` above `math.MaxInt64` is refused by the SQLite and SQL Server drivers, through `database/sql`: `uint64 values with high bit set are not supported`. pgx and the MySQL driver take one, into PostgreSQL's `numeric(20,0)`, which ant makes for a `uint64`, and MySQL's `BIGINT UNSIGNED`. pgx still refuses one in an `sql.Null[uint64]`; a `*uint64` or a bare `uint64` field takes it. A key the database generates stays `bigint` on PostgreSQL, as an identity must be an integer, and a foreign key takes the type of the key it refers to.
 - `ant.JSON` and `secure.Value` refuse text that is not valid UTF-8, as a text column does: `encoding/json` would store U+FFFD in its place.
 - pgx writes a pointer to a nil `json.RawMessage` as the JSON `null`, not as `NULL`.
@@ -165,7 +165,9 @@ import _ "modernc.org/sqlite"                 // SQLite
 import _ "github.com/microsoft/go-mssqldb"    // SQL Server
 ```
 
-Use `parseTime=true` in a MySQL or MariaDB DSN: without it times come back as bytes, so `ant.Open` refuses the DSN. A pool passed to `ant.Wrap` is not checked. A SQLite DSN names all three connection settings, as in `_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate`; `ant.Open` refuses an incomplete DSN so foreign keys stay on and concurrent writes wait for locks and begin immediately. The driver's `_busy_timeout` / `_timeout` shorthand is also accepted for `busy_timeout`; empty values do not count as a choice. `foreign_keys(0)`, `busy_timeout(0)`, and `_txlock=deferred` are explicit opt-outs.
+Use `parseTime=true` and leave `loc` at its default, UTC, in a MySQL or MariaDB DSN. `ant.Open` requires both time parsing and a fixed UTC location. It accepts `loc=UTC` and fixed UTC aliases such as `loc=Etc%2FUTC`. It rejects `loc=Local`, even on a UTC host, and zones with seasonal offsets such as `loc=Europe%2FLondon`. Review existing time values before switching a database from a local clock to UTC. With `ant.Wrap`, configure the application-owned pool with these settings.
+
+A SQLite DSN names all three connection settings, as in `_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate`; `ant.Open` refuses an incomplete DSN so foreign keys stay on and concurrent writes wait for locks and begin immediately. The driver's `_busy_timeout` / `_timeout` shorthand is also accepted for `busy_timeout`; empty values do not count as a choice. `foreign_keys(0)`, `busy_timeout(0)`, and `_txlock=deferred` are explicit opt-outs.
 
 `go-mssqldb`, as of v1.11.2, rolls a transaction back with the context it began with, and if that context has ended, it leaves a goroutine reading the connection after the connection went back to the pool, where the next statement races it. ant begins its own transactions, from `Tx`, `Begin`, `SaveChanges`, and `DryRun`, on a context that does not end, on a connection taken with yours, and rolls them back itself when yours ends, so they never meet this. A transaction you begin yourself and pass to `UseTx` can: on SQL Server, end it before its context does.
 

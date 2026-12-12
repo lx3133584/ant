@@ -54,6 +54,64 @@ func TestTxRollsBack(t *testing.T) {
 	})
 }
 
+// A Tx whose callback fails with a rollback that succeeds returns the
+// callback's error unchanged, as the transactions page says (#426).
+func TestTxReturnsCallbackErrorUnchanged(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		app := openApp(t, target)
+		boom := errors.New("boom")
+		err := app.Tx(t.Context(), func(tx *AppDB) error {
+			return boom
+		})
+		require.Equal(t, boom, err)
+	})
+}
+
+// A nested Tx is a savepoint whose rollback succeeds, so the outer Tx returns
+// the inner callback's error unchanged, and so does the caller.
+func TestTxNestedReturnsCallbackErrorUnchanged(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		app := openApp(t, target)
+		boom := errors.New("boom")
+		err := app.Tx(t.Context(), func(tx *AppDB) error {
+			return tx.Tx(t.Context(), func(inner *AppDB) error {
+				return boom
+			})
+		})
+		require.Equal(t, boom, err)
+	})
+}
+
+// A multi-row insert that hits a unique violation returns that error alone: the
+// rollback succeeds, so the error is not joined to it.
+func TestTxMultiRowUniqueViolationIsNotJoined(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		app := openApp(t, target)
+
+		var insertErr error
+
+		err := app.Tx(t.Context(), func(tx *AppDB) error {
+			a := &User{Name: "Ann", Email: "same@example.com"}
+			b := &User{Name: "Ben", Email: "same@example.com"}
+
+			insertErr = tx.Users.Insert(t.Context(), a, b)
+
+			return insertErr
+		})
+		require.Error(t, err)
+		require.True(t, ant.IsUniqueViolation(err), "got %v", err)
+
+		require.Equal(
+			t,
+			insertErr,
+			err,
+			"a succeeded rollback must return the insert error unchanged",
+		)
+
+		require.Zero(t, countRows(t, target.DB, "users"))
+	})
+}
+
 // touchingPost is a post whose writes touch its user's UpdatedAt.
 type touchingPost struct {
 	ant.Base

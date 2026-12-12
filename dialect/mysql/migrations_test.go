@@ -298,6 +298,139 @@ func TestConstraints(t *testing.T) {
 	require.NotContains(t, out, "DROP INDEX `pets_owner_id_fkey`")
 }
 
+// A foreign key takes a new name by being dropped and added again, as MySQL has
+// no RENAME CONSTRAINT for it, and it is not a check.
+func TestRenameForeignKey(t *testing.T) {
+	d := migrations(t, Dialect)
+
+	pets := func() *schema.Schema {
+		s := people()
+		s.Tables = append(s.Tables, &schema.Table{
+			Name: "pets",
+			Columns: []*schema.Column{
+				{Name: "id", Type: "bigint"},
+				{Name: "owner_id", Type: "bigint"},
+			},
+			PrimaryKey: &schema.Key{Name: "pets_pkey", Columns: []string{"id"}},
+			ForeignKeys: []*schema.ForeignKey{{
+				Name:       "pets_owner_id_fkey",
+				Columns:    []string{"owner_id"},
+				RefTable:   "people",
+				RefColumns: []string{"id"},
+			}},
+		})
+
+		return s
+	}
+
+	to := pets()
+	to.Tables[1].ForeignKeys[0].Name = "pets_owner_fkey"
+
+	out := script(t, d, pets(), to)
+	require.Contains(t, out, "ALTER TABLE `pets` DROP FOREIGN KEY `pets_owner_id_fkey`;")
+	require.Contains(t, out, "ADD CONSTRAINT `pets_owner_fkey` FOREIGN KEY")
+}
+
+// owned is a table whose owner_id points at people by the foreign key key, with
+// the indexes given.
+func owned(table, key string, indexes ...*schema.Index) *schema.Schema {
+	s := people()
+	s.Tables = append(s.Tables, &schema.Table{
+		Name: table,
+		Columns: []*schema.Column{
+			{Name: "id", Type: "bigint"},
+			{Name: "owner_id", Type: "bigint"},
+		},
+		PrimaryKey: &schema.Key{Name: table + "_pkey", Columns: []string{"id"}},
+		Indexes:    indexes,
+		ForeignKeys: []*schema.ForeignKey{{
+			Name:       key,
+			Columns:    []string{"owner_id"},
+			RefTable:   "people",
+			RefColumns: []string{"id"},
+		}},
+	})
+
+	return s
+}
+
+// A renamed table takes its foreign key's new name too: the diff renames the
+// table first, so the key is found under the table's new name.
+func TestRenameForeignKeyOfRenamedTable(t *testing.T) {
+	d := migrations(t, Dialect)
+
+	plan, err := schema.Diff(
+		owned("orders", "orders_owner_id_fkey"),
+		owned("purchases", "purchases_owner_id_fkey"),
+		"orders=purchases",
+	)
+	require.NoError(t, err)
+
+	schema.Backfill(d, plan)
+
+	out, err := schema.Script(d, plan)
+	require.NoError(t, err)
+
+	require.Contains(t, out, "RENAME TABLE `orders` TO `purchases`;")
+	require.Contains(t, out, "ALTER TABLE `purchases` DROP FOREIGN KEY `orders_owner_id_fkey`;")
+	require.Contains(t, out, "ADD CONSTRAINT `purchases_owner_id_fkey` FOREIGN KEY")
+}
+
+// MySQL makes an index for a foreign key that no index of the table serves, and
+// names it as the key. Renaming the key drops that index only when an index of
+// the table serves the new key, which then needs none of its own; and it must
+// come after the key is dropped, as MySQL refuses to drop an index a key uses.
+func TestRenameForeignKeyIndex(t *testing.T) {
+	d := migrations(t, Dialect)
+
+	serving := &schema.Index{
+		Name:  "pets_owner_id_idx",
+		Parts: []schema.IndexPart{{Column: "owner_id"}},
+	}
+
+	for _, tc := range []struct {
+		name     string
+		from, to *schema.Schema
+		drops    bool
+	}{
+		{
+			name:  "new key served",
+			from:  owned("pets", "pets_owner_id_fkey"),
+			to:    owned("pets", "pets_owner_fkey", serving),
+			drops: true,
+		},
+		{
+			name: "new key unserved",
+			from: owned("pets", "pets_owner_id_fkey"),
+			to:   owned("pets", "pets_owner_fkey"),
+		},
+		{
+			name: "old key served",
+			from: owned("pets", "pets_owner_id_fkey", serving),
+			to:   owned("pets", "pets_owner_fkey", serving),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := script(t, d, tc.from, tc.to)
+			require.Contains(t, out, "ADD CONSTRAINT `pets_owner_fkey` FOREIGN KEY")
+
+			if !tc.drops {
+				require.NotContains(t, out, "DROP INDEX `pets_owner_id_fkey`")
+
+				return
+			}
+
+			drop := strings.Index(out, "DROP FOREIGN KEY `pets_owner_id_fkey`")
+			index := strings.Index(out, "DROP INDEX `pets_owner_id_fkey` ON `pets`;")
+			add := strings.Index(out, "ADD CONSTRAINT `pets_owner_fkey`")
+
+			require.NotEqual(t, -1, index)
+			require.Less(t, drop, index)
+			require.Less(t, index, add)
+		})
+	}
+}
+
 // What MySQL or MariaDB cannot make is refused, and says what and why.
 func TestRefused(t *testing.T) {
 	with := func(i *schema.Index) *schema.Schema {

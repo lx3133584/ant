@@ -1888,7 +1888,16 @@ func (r *renderer) cond(c qb.Cond) {
 
 		r.expr(c.Left)
 		r.write(operators[c.Op])
-		r.expr(c.Right)
+		// A decimal bound beside a plain column compares through the column's
+		// affinity; beside an expression it needs the cast (#384).
+		_, leftIsColumn := c.Left.(qb.Column)
+		if r.s.CastNumeric && c.Decimal && !leftIsColumn {
+			r.write("CAST(")
+			r.expr(c.Right)
+			r.write(" AS NUMERIC)")
+		} else {
+			r.expr(c.Right)
+		}
 	case qb.In:
 		r.in(c)
 	case qb.Between:

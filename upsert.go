@@ -237,7 +237,28 @@ func (c *Conflict) clause(
 		out.Set = append(out.Set, nextVersion(model))
 	}
 
+	// The update touches only rows the model's queries see: its own kind's
+	// (#391) and, under a tenant filter, its own tenant's (#397).
+	out.Where = append(out.Where, writeFilters(model)...)
+
 	return out, nil
+}
+
+// writeFilters returns the model's global filters for a write by key: an
+// upsert's update, and SaveChanges' updates and deletes. They keep those writes
+// to the rows the model's queries see, so a key from a request body cannot reach
+// another tenant's row (#397) or another kind's (#391). The soft delete is not
+// one of them: a write by key may update a soft-deleted row, as before.
+func writeFilters(model *meta.Model) []qb.Cond {
+	var out []qb.Cond
+
+	for _, f := range model.Filters {
+		if f.Name != meta.SoftDeleteFilter {
+			out = append(out, qb.Lazy{Build: f.Build})
+		}
+	}
+
+	return out
 }
 
 // partialTarget returns the predicate of the partial unique index on exactly the
@@ -469,6 +490,8 @@ func (t *Table[T]) Upsert(ctx context.Context, e *T, conflict *Conflict) (bool, 
 			checked = !slices.Contains(n.stamped, model.Version) &&
 				t.versionCheck(model, unsafe.Pointer(e), clause)
 
+			t.guardSet(model, clause)
+
 			stmt := insertStatement(model, unsafe.Pointer(e))
 			stmt.Conflict = clause
 
@@ -561,6 +584,25 @@ func (t *Table[T]) versionCheck(model *meta.Model, e unsafe.Pointer, c *qb.Confl
 	return true
 }
 
+// guardSet moves the conditions of a conflict's update into its assignments on a
+// database whose ON DUPLICATE KEY UPDATE takes no WHERE, as versionCheck does for
+// a version. Each assignment then keeps the stored value unless the conditions
+// hold, so an update of another model's row changes nothing.
+func (t *Table[T]) guardSet(model *meta.Model, c *qb.Conflict) {
+	if len(c.Where) == 0 || dialect.Supports(t.state.dialect, dialect.ConflictWhere) {
+		return
+	}
+
+	for i, a := range c.Set {
+		c.Set[i].Value = qb.Case{
+			Whens: []qb.When{{If: qb.And{Children: c.Where}, Then: a.Value}},
+			Else:  qb.Column{Table: model.Table, Name: a.Column},
+		}
+	}
+
+	c.Where = nil
+}
+
 // upsertRows runs an upsert and returns the stored row, or ErrNotFound if it did
 // nothing. ON DUPLICATE KEY returns the old row even when it changed nothing, so
 // there, as with no RETURNING at all, the row count decides, and the row is read
@@ -613,6 +655,10 @@ func (t *Table[T]) upsertRows(
 		)
 	}
 
+	// A conflict on a row the filters hide, which the update left alone, is not
+	// this model's row to read back.
+	read.Where = append(read.Where, writeFilters(model)...)
+
 	return t.state.queryOn(ctx, to, read)
 }
 
@@ -633,12 +679,14 @@ func WithConflict(c *Conflict) InsertOption { return func(o *insertOptions) { o.
 
 // InsertMany writes many rows quickly, in multi-row statements inside one
 // transaction, and returns how many were inserted. Unlike Insert, it ignores
-// relations and does not track the rows. What the database fills is read back
-// into the structs, as Insert does: generated keys, columns with a default a row
-// leaves zero, and read-only columns. Rows whose key the database fills from a
-// default go in one at a time, since nothing else ties a returned row to its
-// struct, and a database with no RETURNING refuses them, as Insert does. With
-// WithConflict, where rows may be skipped, only generated keys are read back.
+// relations, runs no hooks and does not track the rows, so a column a
+// BeforeInsert hook would set, such as a tenant, must be set on each row. What
+// the database fills is read back into the structs, as Insert does: generated
+// keys, columns with a default a row leaves zero, and read-only columns. Rows
+// whose key the database fills from a default go in one at a time, since
+// nothing else ties a returned row to its struct, and a database with no
+// RETURNING refuses them, as Insert does. With WithConflict, where rows may be
+// skipped, only generated keys are read back.
 func (t *Table[T]) InsertMany(
 	ctx context.Context,
 	entities []*T,
@@ -918,7 +966,7 @@ func (t *Table[T]) readBackGenerated(
 		return nil, err
 	}
 
-	defer func() { err = errors.Join(err, rows.Close()) }()
+	defer func() { err = joinCleanup(err, rows.Close()) }()
 
 	dest := make([]any, len(fills))
 
@@ -994,7 +1042,7 @@ func (t *Table[T]) readBackByKey(
 		return nil, err
 	}
 
-	defer func() { err = errors.Join(err, rows.Close()) }()
+	defer func() { err = joinCleanup(err, rows.Close()) }()
 
 	stored = make([]*T, len(batch))
 	dest := make([]any, 1+len(fills))
@@ -1183,6 +1231,7 @@ func (t *Table[T]) insertBatch(
 			return 0, err
 		}
 
+		t.guardSet(model, clause)
 		stmt.Conflict = clause
 
 		return t.state.runOn(ctx, to, stmt)
@@ -1247,7 +1296,8 @@ func (t *Table[T]) insertBatch(
 }
 
 // InsertFrom inserts the rows of a projection, and returns how many. The
-// projection's mappings name the columns:
+// projection's mappings name the columns. Automatic timestamps, the initial
+// version, and the discriminator are filled when their mapping is omitted.
 //
 //	db.Archive.InsertFrom(ctx, ant.Project[Archive](db.Posts.Where(old),
 //		ant.Into(&Archives.Title, &Posts.Title)))
@@ -1286,7 +1336,7 @@ func (t *Table[T]) InsertFrom(
 		return 0, ErrNoColumns
 	}
 
-	stmt := &qb.Insert{Table: model.Table, From: rows.statement(rows.columns)}
+	stmt := &qb.Insert{Table: model.Table}
 
 	for _, c := range rows.columns {
 		stmt.Columns = append(stmt.Columns, c.Alias)
@@ -1296,14 +1346,26 @@ func (t *Table[T]) InsertFrom(
 		return 0, err
 	}
 
+	now := t.state.settings.timestamp()
+
 	if o.conflict != nil {
-		clause, err := o.conflict.clause(model, t.state.settings.timestamp(), nil, stmt.Columns)
+		clause, err := o.conflict.clause(model, now, nil, stmt.Columns)
 		if err != nil {
 			return 0, err
 		}
 
+		t.guardSet(model, clause)
 		stmt.Conflict = clause
 	}
+
+	columns := slices.Clip(rows.columns)
+
+	for _, field := range maintainedInsert(model, stmt.Columns, now) {
+		stmt.Columns = append(stmt.Columns, field.Column)
+		columns = append(columns, qb.Selected{Value: field.Value, Alias: field.Column})
+	}
+
+	stmt.From = rows.statement(columns)
 
 	return t.state.run(ctx, stmt)
 }

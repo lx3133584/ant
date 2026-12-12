@@ -3,6 +3,7 @@ package ant
 import (
 	"database/sql"
 	"errors"
+	"math/big"
 	"reflect"
 	"slices"
 
@@ -97,7 +98,12 @@ func (e Expr[V]) canBeNull() bool { return e.nullable }
 
 func (e Expr[V]) compare(op qb.Op, v V) Cond {
 	return Cond{
-		node: qb.Compare{Left: e.node, Op: op, Right: hidden(v, readsSensitive(e.node, e.refs))},
+		node: qb.Compare{
+			Left:    e.node,
+			Op:      op,
+			Right:   hidden(v, readsSensitive(e.node, e.refs)),
+			Decimal: isDecimal(reflect.TypeFor[V]()),
+		},
 		refs: e.refs,
 		err:  e.err,
 	}
@@ -129,7 +135,13 @@ func (e Expr[V]) Ne(v V) Cond {
 // ant.Ne are.
 func (e Expr[V]) equality(v V, ne bool) Cond {
 	eq := e.compare(qb.OpEq, v)
-	unequal := qb.Compare{Left: e.node, Op: qb.OpNe, Right: eq.node.(qb.Compare).Right}
+	held := eq.node.(qb.Compare)
+	unequal := qb.Compare{
+		Left:    e.node,
+		Op:      qb.OpNe,
+		Right:   held.Right,
+		Decimal: held.Decimal,
+	}
 
 	switch {
 	case !e.nullable && ne:
@@ -699,4 +711,42 @@ func (c CaseExpr[V]) hide() qb.Case {
 	}
 
 	return out
+}
+
+// isDecimal reports whether t holds a shopspring decimal: the Decimal itself,
+// a pointer to one, a NullDecimal or sql.Null[Decimal], a type that embeds one,
+// or a named type defined over one. The driver binds such a value as its string, so the type decides, not
+// the value. Named by package path, as the DDL writers name it, so the
+// dependency stays optional.
+func isDecimal(t reflect.Type) bool {
+	t = heldType(t)
+
+	if t.PkgPath() == "github.com/shopspring/decimal" && t.Name() == "Decimal" {
+		return true
+	}
+
+	if t.Kind() != reflect.Struct {
+		return false
+	}
+
+	// A named type defined over Decimal (type Money decimal.Decimal) has the
+	// same two fields, whatever its package: a value and an exponent.
+	if t.NumField() == 2 {
+		value := t.Field(0)
+		exp := t.Field(1)
+
+		if value.Name == "value" && value.Type == reflect.TypeFor[*big.Int]() &&
+			exp.Name == "exp" &&
+			exp.Type.Kind() == reflect.Int32 {
+			return true
+		}
+	}
+
+	for i := range t.NumField() {
+		if f := t.Field(i); f.Anonymous && isDecimal(f.Type) {
+			return true
+		}
+	}
+
+	return false
 }
