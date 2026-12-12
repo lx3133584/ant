@@ -43,6 +43,7 @@ func TestEnsureCreatedIntrospectionBypassesInterceptors(t *testing.T) {
 		const table = "ensure_created_bypass_widgets"
 		_, err = ant.Raw[any](db, `DROP TABLE IF EXISTS `+table).Exec(ctx)
 		require.NoError(t, err)
+
 		t.Cleanup(func() {
 			_, _ = ant.Raw[any](db, `DROP TABLE IF EXISTS `+table).Exec(ctx)
 		})
@@ -53,6 +54,7 @@ func TestEnsureCreatedIntrospectionBypassesInterceptors(t *testing.T) {
 		require.NotEmpty(t, rec.sql, "EnsureCreated should still observe its DDL")
 
 		var sawCreate bool
+
 		for _, q := range rec.sql {
 			trimmed := strings.TrimLeft(strings.TrimSpace(q), " \t\r\n(")
 			upper := strings.ToUpper(trimmed)
@@ -64,8 +66,12 @@ func TestEnsureCreatedIntrospectionBypassesInterceptors(t *testing.T) {
 			// Every catalog/introspection round-trip is a read (SELECT); those
 			// must stay outside the interceptor for the concrete-*sql.Rows,
 			// tx-bound schema path.
-			require.Falsef(t, strings.HasPrefix(upper, "SELECT"),
-				"introspection read reached the interceptor, which the documented bypass forbids: %s", q)
+			require.Falsef(
+				t,
+				strings.HasPrefix(upper, "SELECT"),
+				"introspection read reached the interceptor, which the documented bypass forbids: %s",
+				q,
+			)
 		}
 
 		require.True(t, sawCreate, "the CREATE TABLE DDL must still be observed; got %v", rec.sql)
