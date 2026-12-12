@@ -36,11 +36,17 @@ func TestEnsureCreatedIntrospectionBypassesInterceptors(t *testing.T) {
 		ctx := t.Context()
 		rec := &recorder{}
 
-		db, err := ant.Open[ensureCreatedBypassDB](ctx, target.Dialect, target.DSN, ant.WithInterceptor(rec))
+		db, err := ant.Open[ensureCreatedBypassDB](
+			ctx,
+			target.Dialect,
+			target.DSN,
+			ant.WithInterceptor(rec),
+		)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 
 		const table = "ensure_created_bypass_widgets"
+
 		_, err = ant.Raw[any](db, `DROP TABLE IF EXISTS `+table).Exec(ctx)
 		require.NoError(t, err)
 
