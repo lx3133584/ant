@@ -469,6 +469,16 @@ func (s *state) begin(ctx context.Context, o txOptions) (*txState, error) {
 	return t, nil
 }
 
+// joinRollback returns err unchanged when the rollback succeeded, so a caller
+// sees the error it was given (#426). Only a failed rollback is joined to it.
+func joinRollback(err, rollback error) error {
+	if rollback == nil {
+		return err
+	}
+
+	return errors.Join(err, rollback)
+}
+
 // commit commits the transaction and gives back its connection. If the context
 // it began with has ended, it rolls back instead, as database/sql does. A
 // transaction from UseTx began elsewhere, and has neither.
@@ -476,7 +486,7 @@ func (t *txState) commit() error {
 	defer t.giveBack()
 
 	if t.ended() {
-		return errors.Join(t.ctx.Err(), t.rollback())
+		return joinRollback(t.ctx.Err(), t.rollback())
 	}
 
 	return t.tx.Commit()
@@ -586,7 +596,7 @@ func (s *state) transactHooked(
 	if err := write(inner, run); err != nil {
 		t.abort(ctx)
 
-		return errors.Join(err, t.rollback())
+		return joinRollback(err, t.rollback())
 	}
 
 	if err := t.commit(); err != nil {
@@ -636,7 +646,7 @@ func (s *state) savepoint(ctx context.Context, body func() error) error {
 	}
 
 	if err := body(); err != nil {
-		return errors.Join(err, s.rollbackSavepoint(ctx, sp))
+		return joinRollback(err, s.rollbackSavepoint(ctx, sp))
 	}
 
 	return s.releaseSavepoint(ctx, sp)
@@ -846,7 +856,8 @@ func Attempts(n int) TxOption { return func(o *txOptions) { o.attempts = max(n, 
 
 // Tx runs f in a transaction, passing a context of the same type bound to it.
 // The transaction commits if f returns nil, and rolls back if it returns an
-// error or panics. Inside a transaction, Tx uses a savepoint instead, so only
+// error or panics. When the rollback succeeds, f's error comes back unchanged;
+// the rollback's error is joined to it only if the rollback fails too. Inside a transaction, Tx uses a savepoint instead, so only
 // the inner part rolls back. There ReadOnly holds until the savepoint ends, and
 // returns ErrUnsupported on a database that cannot change it once a
 // transaction has begun; Isolation returns ErrNestedIsolation.
@@ -937,7 +948,7 @@ func runTx[DB any](ctx context.Context, s *state, o txOptions, f func(tx *DB) er
 
 	db, err := bindState[DB](s.child(t))
 	if err != nil {
-		return errors.Join(err, t.rollback())
+		return joinRollback(err, t.rollback())
 	}
 
 	defer func() {
@@ -952,13 +963,13 @@ func runTx[DB any](ctx context.Context, s *state, o txOptions, f func(tx *DB) er
 	if err := f(db); err != nil {
 		t.abort(ctx)
 
-		return errors.Join(err, t.rollback())
+		return joinRollback(err, t.rollback())
 	}
 
 	if t.lost != nil {
 		t.abort(ctx)
 
-		return errors.Join(t.lost, t.rollback())
+		return joinRollback(t.lost, t.rollback())
 	}
 
 	t.done = true
@@ -1012,7 +1023,7 @@ func Begin[DB any](ctx context.Context, db *DB, options ...TxOption) (*DB, error
 
 	tx, err := bindState[DB](s.child(t))
 	if err != nil {
-		return nil, errors.Join(err, t.rollback())
+		return nil, joinRollback(err, t.rollback())
 	}
 
 	return tx, nil
@@ -1036,7 +1047,7 @@ func beginSavepoint[DB any](ctx context.Context, c *Context) (*DB, error) {
 
 	tx, err := bindState[DB](&child)
 	if err != nil {
-		return nil, errors.Join(err, child.rollbackSavepoint(ctx, sp))
+		return nil, joinRollback(err, child.rollbackSavepoint(ctx, sp))
 	}
 
 	return tx, nil
@@ -1132,7 +1143,7 @@ func (c *Context) Commit() error {
 	if t.lost != nil {
 		t.abort(context.Background())
 
-		return errors.Join(t.lost, t.rollback())
+		return joinRollback(t.lost, t.rollback())
 	}
 
 	t.done = true

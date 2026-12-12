@@ -17,14 +17,27 @@ type Statement struct {
 	Replica bool // read from a replica
 }
 
-// Outcome is what happened to a statement.
+// Outcome is what happened to a statement. For a query, Duration is measured
+// until the database answers, but the final After is held until the returned
+// rows are closed, so Err also carries an error the driver reports while rows
+// are read (a deferred RETURNING/OUTPUT error, a later row, or a scan failure).
 type Outcome struct {
 	Duration time.Duration
 	Err      error
 }
 
-// Interceptor observes statements. Before can replace the context, and stop the
+// Interceptor observes every statement a context runs, for logging, metrics,
+// and tracing. Before can replace the context, and stop the
 // statement by returning an error.
+//
+// Deliberate exception: schema introspection run by EnsureCreated (and the
+// live-schema inspection it uses) is not observed. It needs the concrete
+// *sql.Rows that schema.Querier returns and is bound to the transaction/
+// connection the DDL runs on, while the observing Executor returns the
+// exec.Rows seam; routing it through the observer would lose that binding and
+// its replica/guarded path. The DDL statements themselves still go through the
+// observing ExecContext. TestEnsureCreatedIntrospectionBypassesInterceptors
+// pins this boundary.
 type Interceptor interface {
 	Before(ctx context.Context, s *Statement) (context.Context, error)
 	After(ctx context.Context, s *Statement, o Outcome)
@@ -50,9 +63,10 @@ func (e *Error) Error() string {
 	msg := e.Err.Error()
 
 	// The drivers' messages say only that the table is not there (#301).
-	// Migrations are PostgreSQL's alone, and EnsureCreated runs everywhere.
+	// Migrations run on every database ant migrates (#454), and so does
+	// EnsureCreated, so the hint must not send anyone to PostgreSQL alone (#479).
 	if undefinedTable(e.Err) {
-		msg += "; the table does not exist: create it with EnsureCreated, or with a migration on PostgreSQL"
+		msg += "; the table does not exist: create it with EnsureCreated, or with a migration"
 	}
 
 	if e.Detailed {

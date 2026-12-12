@@ -440,10 +440,38 @@ func (b *builder) statement(columns []qb.Selected) *qb.Select {
 		from = *b.from
 	}
 
+	// A RIGHT or FULL join keeps the joined side: a filter in its ON clause
+	// cannot drop the joined model's rows, so the filter moves inside a
+	// derived table. The same join leaves the root side nullable, so the
+	// root's filters move out of WHERE into a derived root the same way.
+	wide := false
 	joins := slices.Clone(b.joins)
+
 	for i := range joins {
-		// In the ON clause, so a filter does not turn a left join into an inner one.
-		joins[i].On = append(slices.Clip(joins[i].On), b.filters(b.joined[i])...)
+		if kind := joins[i].Kind; kind == qb.RightJoin || kind == qb.FullJoin {
+			wide = true
+		}
+
+		filters := b.filters(b.joined[i])
+		if len(filters) == 0 {
+			continue
+		}
+
+		if kind := joins[i].Kind; kind == qb.RightJoin || kind == qb.FullJoin {
+			joins[i].Source = filteredSource(b.joined[i], b.innerFilters(b.joined[i]))
+		} else {
+			// In the ON clause, so a filter does not turn a left join into an inner one.
+			joins[i].On = append(slices.Clip(joins[i].On), filters...)
+		}
+	}
+
+	where := b.conditions()
+
+	if wide && b.from == nil {
+		if filters := b.filters(b.sources[0]); len(filters) > 0 {
+			from = filteredSource(b.sources[0], b.innerFilters(b.sources[0]))
+			where = slices.Clip(b.where)
+		}
 	}
 
 	return &qb.Select{
@@ -455,13 +483,43 @@ func (b *builder) statement(columns []qb.Selected) *qb.Select {
 		Columns:   columns,
 		From:      from,
 		Joins:     joins,
-		Where:     b.conditions(),
+		Where:     where,
 		GroupBy:   b.group,
 		Having:    b.having,
 		Order:     b.order,
 		Limit:     b.limit,
 		Offset:    b.offset,
 		Lock:      b.lock,
+	}
+}
+
+// innerFilters returns a source's global filters for use inside a derived
+// table, where the table has no outer alias.
+func (b *builder) innerFilters(s source) []qb.Cond {
+	if b.ignoreAll || s.model == nil {
+		return nil
+	}
+
+	s.alias = ""
+
+	return modelFilters(s, b.ignored)
+}
+
+// filteredSource wraps a source in a derived table that applies the given
+// filters, keeping the name or alias that conditions and columns refer to.
+func filteredSource(s source, filters []qb.Cond) qb.Source {
+	alias := s.alias
+	if alias == "" {
+		alias = s.model.Table.Name
+	}
+
+	return qb.Source{
+		Sub: &qb.Select{
+			Columns: []qb.Selected{{Value: qb.Star{}}},
+			From:    qb.Source{Table: s.model.Table},
+			Where:   filters,
+		},
+		Alias: alias,
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	_ "modernc.org/sqlite" // driver "sqlite"
 
 	"github.com/skudra-go/ant/dialect/sqlite"
@@ -143,4 +145,17 @@ func TestUseTxHoldsNothingItCannotSettle(t *testing.T) {
 	if held() != 0 || observed != 0 {
 		t.Errorf("held %d, and %d observers ran", held(), observed)
 	}
+}
+
+// joinRollback returns the callback's error itself when the rollback succeeded,
+// and joins the rollback's error to it only when the rollback failed.
+func TestJoinRollbackOnlyJoinsAFailedRollback(t *testing.T) {
+	boom := errors.New("boom")
+
+	require.Equal(t, boom, joinRollback(boom, nil), "a succeeded rollback keeps the error")
+
+	rollbackErr := errors.New("rollback failed")
+	err := joinRollback(boom, rollbackErr)
+	require.ErrorIs(t, err, boom)
+	require.ErrorIs(t, err, rollbackErr)
 }

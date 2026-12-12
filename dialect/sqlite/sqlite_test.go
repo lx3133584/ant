@@ -6,10 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shopspring/decimal"
 	_ "modernc.org/sqlite"
 
 	"github.com/skudra-go/ant"
 	"github.com/skudra-go/ant/dialect"
+	"github.com/skudra-go/ant/qb"
 )
 
 // SQLite turns foreign keys off on every new connection, so a data source name
@@ -209,5 +211,63 @@ func TestBeginLocks(t *testing.T) {
 		if got := d.BeginLocks(dsn); got != want {
 			t.Errorf("BeginLocks(%q) = %v, want %v", dsn, got, want)
 		}
+	}
+}
+
+// A decimal compared with an expression (a sum, a max, arithmetic) is cast to
+// NUMERIC, because the driver binds the decimal's string Value as TEXT and an
+// expression's result has no affinity to convert it (#384). Beside a plain
+// column the compare stays bare: the column's NUMERIC affinity converts it.
+func TestRenderDecimalComparedWithExpression(t *testing.T) {
+	items := &qb.TableRef{Name: "items"}
+	price := qb.Column{Table: items, Name: "price"}
+	ten := decimal.NewFromInt(10)
+
+	selectWhere := func(cond qb.Cond) qb.Statement {
+		return &qb.Select{
+			Columns: []qb.Selected{{Value: price}},
+			From:    qb.Source{Table: items},
+			Where:   []qb.Cond{cond},
+		}
+	}
+
+	sql, args, err := dialect.Render(
+		Dialect,
+		selectWhere(qb.Compare{
+			Left:    qb.Func{Name: "SUM", Args: []qb.Expr{price}},
+			Op:      qb.OpGt,
+			Right:   qb.Param{Value: ten},
+			Decimal: true,
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `SELECT "items"."price" FROM "items" WHERE SUM("items"."price") > CAST(? AS NUMERIC)`
+	if sql != want {
+		t.Fatalf("got %s, want %s", sql, want)
+	}
+
+	if len(args) != 1 || !args[0].(decimal.Decimal).Equal(ten) {
+		t.Fatalf("args %v must hold the decimal", args)
+	}
+
+	sql, _, err = dialect.Render(
+		Dialect,
+		selectWhere(qb.Compare{
+			Left:    price,
+			Op:      qb.OpGt,
+			Right:   qb.Param{Value: ten},
+			Decimal: true,
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want = `SELECT "items"."price" FROM "items" WHERE "items"."price" > ?`
+	if sql != want {
+		t.Fatalf("got %s, want %s", sql, want)
 	}
 }

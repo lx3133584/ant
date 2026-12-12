@@ -3,6 +3,7 @@ package writing
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -200,5 +201,75 @@ func TestInsertFromWithConflict(t *testing.T) {
 			tags,
 			"the update overwrites the mapped columns",
 		)
+	})
+}
+
+type StampedCopy struct {
+	ant.Base
+	Title   string
+	Kind    string
+	Version int `ant:"version"`
+}
+
+func (StampedCopy) Configure(b *ant.ModelBuilder[StampedCopy]) {
+	b.Discriminator(&StampedCopies.Kind, "archive")
+}
+
+var StampedCopies = ant.Fields[StampedCopy]()
+
+type StampedCopiesDB struct {
+	ant.Context
+	StampedCopies ant.Table[StampedCopy]
+}
+
+func TestInsertFromMaintainsUnmappedColumns(t *testing.T) {
+	fixture.Each(t, func(t *testing.T, target fixture.Target) {
+		ctx := t.Context()
+		_, err := target.DB.ExecContext(ctx, `CREATE TABLE stamped_copies (
+			id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, version INTEGER NOT NULL
+		)`)
+		require.NoError(t, err)
+
+		clock := time.Date(2026, time.December, 1, 12, 15, 0, 0, time.UTC)
+		db := fixture.Open[StampedCopiesDB](t, target, ant.WithNow(func() time.Time {
+			return clock
+		}))
+
+		seed := &StampedCopy{Title: "source"}
+		require.NoError(t, db.StampedCopies.Insert(ctx, seed))
+
+		historical := clock.Add(-time.Hour)
+		projection := ant.Project[StampedCopy](
+			db.StampedCopies.Where(ant.Eq(&StampedCopies.ID, seed.ID)),
+			ant.IntoExpr(&StampedCopies.Title, ant.SQL[string]("?", "copy")),
+			ant.IntoExpr(&StampedCopies.CreatedAt, ant.SQL[time.Time]("?", historical)),
+		)
+
+		n, err := db.StampedCopies.InsertFrom(ctx, projection)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
+
+		copied, err := db.StampedCopies.Where(ant.Eq(&StampedCopies.Title, "copy")).Single(ctx)
+		require.NoError(t, err)
+		require.Equal(t, historical, copied.CreatedAt)
+		require.Equal(t, clock, copied.UpdatedAt)
+		require.Equal(t, 1, copied.Version)
+		require.Equal(t, "archive", copied.Kind)
+
+		clock = clock.Add(time.Minute)
+
+		_, err = db.StampedCopies.InsertFrom(
+			ctx,
+			projection,
+			ant.WithConflict(ant.OnConflict(&StampedCopies.Title)),
+		)
+		require.NoError(t, err)
+
+		copied, err = db.StampedCopies.Find(ctx, copied.ID)
+		require.NoError(t, err)
+		require.Equal(t, historical, copied.CreatedAt)
+		require.Equal(t, clock, copied.UpdatedAt)
+		require.Equal(t, 2, copied.Version)
 	})
 }

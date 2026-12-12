@@ -238,23 +238,9 @@ func maintained(
 
 			a.Columns, a.Values = slices.Clone(a.Columns), slices.Clone(a.Values)
 
-			add := func(f *meta.Field, value qb.Expr) {
-				if f != nil && !slices.Contains(a.Columns, f.Column) {
-					a.Columns = append(a.Columns, f.Column)
-					a.Values = append(a.Values, value)
-				}
-			}
-
-			add(model.Version, one)
-
-			for _, f := range []*meta.Field{model.Created, model.Updated} {
-				if f != nil {
-					add(f, stampValue(f))
-				}
-			}
-
-			if d := model.Discriminator; d != nil {
-				add(d, qb.Param{Value: model.DiscriminatorValue})
+			for _, field := range maintainedInsert(model, a.Columns, now) {
+				a.Columns = append(a.Columns, field.Column)
+				a.Values = append(a.Values, field.Value)
 			}
 		}
 
@@ -262,6 +248,34 @@ func maintained(
 	}
 
 	return out, nil
+}
+
+// maintainedInsert supplies the automatic columns omitted by a bulk insert.
+func maintainedInsert(model *meta.Model, columns []string, now time.Time) []qb.Assignment {
+	var fields []qb.Assignment
+
+	columns = slices.Clip(columns)
+
+	add := func(f *meta.Field, value qb.Expr) {
+		if f != nil && !slices.Contains(columns, f.Column) {
+			fields = append(fields, qb.Assignment{Column: f.Column, Value: value})
+			columns = append(columns, f.Column)
+		}
+	}
+
+	add(model.Version, one)
+
+	for _, f := range []*meta.Field{model.Created, model.Updated} {
+		if f != nil {
+			add(f, qb.Param{Value: timeValue(f, now).Interface()})
+		}
+	}
+
+	if d := model.Discriminator; d != nil {
+		add(d, qb.Param{Value: model.DiscriminatorValue})
+	}
+
+	return fields
 }
 
 // BulkRows is entities prepared for a bulk loader outside ant, such as COPY.

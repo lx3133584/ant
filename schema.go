@@ -1314,6 +1314,10 @@ func (c *Context) ddl() (*schema.Dialect, *schema.Schema, error) {
 // on, preserving the same transaction/connection/context binding as the
 // observing executor. schema.Querier returns the concrete *sql.Rows, so the
 // observing exec.Executor (which returns exec.Rows) cannot serve it directly.
+// This deliberately bypasses interceptors for the introspection reads (the
+// DDL still passes through the observing ExecContext); the exec.Interceptor
+// doc states the exception and TestEnsureCreatedIntrospectionBypassesInterceptors
+// pins it.
 func (s *state) schemaQuerier(ctx context.Context) schema.Querier {
 	if t := s.txOf(ctx); t != nil {
 		return t.tx
