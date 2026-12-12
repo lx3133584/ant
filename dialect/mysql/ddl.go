@@ -32,7 +32,8 @@ type (
 
 // Prepare says which kind of constraint a DropConstraint or RenameConstraint
 // is about, as MySQL drops and renames each kind its own way; makes a column's
-// comment a MODIFY COLUMN; renames a check by dropping and adding it; and
+// comment a MODIFY COLUMN; renames a check or a foreign key by dropping and
+// adding it; and
 // drops the index MySQL made for a foreign key it drops. The primary key is
 // always named PRIMARY, so renaming it does nothing.
 func (p parts) Prepare(d *schema.Dialect, plan *schema.Plan) ([]schema.Change, error) {
@@ -63,6 +64,29 @@ func (p parts) Prepare(d *schema.Dialect, plan *schema.Plan) ([]schema.Change, e
 				return k.Name == c.From
 			}):
 				out = append(out, renameUnique{c})
+			case t != nil && foreignKeyNamed(t, c.From) != nil:
+				old, next := foreignKeyNamed(t, c.From), foreignKeyNamed(after, c.To)
+				if next == nil {
+					return nil, fmt.Errorf(
+						"mysql: rename constraint %s: %s has no foreign key %s",
+						c.From,
+						c.Table,
+						c.To,
+					)
+				}
+
+				// MySQL made an index for the old key only when no index of
+				// the table served it. That index goes when an index of the
+				// table serves the new key, which then needs none of its own;
+				// otherwise the new key uses the index MySQL made.
+				drop := schema.DropForeignKey{Table: c.Table, Key: old}
+				out = append(out, drop)
+
+				if !served(t, old) && after != nil && served(after, next) {
+					out = append(out, dropKeyIndex{drop})
+				}
+
+				out = append(out, schema.AddForeignKey{Table: c.Table, Key: next})
 			default:
 				check := checkNamed(after, c.To)
 				if check == nil {
@@ -115,6 +139,20 @@ func checkNamed(t *schema.Table, name string) *schema.Check {
 	for _, c := range t.Checks {
 		if c.Name == name {
 			return c
+		}
+	}
+
+	return nil
+}
+
+func foreignKeyNamed(t *schema.Table, name string) *schema.ForeignKey {
+	if t == nil {
+		return nil
+	}
+
+	for _, k := range t.ForeignKeys {
+		if k.Name == name {
+			return k
 		}
 	}
 

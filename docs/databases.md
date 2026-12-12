@@ -16,7 +16,7 @@ ant runs on five databases. PostgreSQL has everything. The others run queries, w
 | Concurrency suite (`tests/concurrency`) | Yes | Yes | Yes | Yes | Yes |
 | Upsert | Yes | Yes | Yes | Yes | No |
 | `MERGE` | From 15 | No | No | No | Yes |
-| Row locks | Yes | Yes | `ForUpdate` only | Held by the transaction with `_txlock=immediate` | No |
+| Row locks | Yes | Yes | `ForUpdate`, `NoWait`, `SkipLocked` (InnoDB, 10.6+) | Held by the transaction with `_txlock=immediate` | No |
 | `FULL JOIN` | Yes | No | No | Yes | Yes |
 | Lateral joins | Yes | Yes | No | No | No |
 | `UpdateReturning` | Yes | No | No | Yes | Yes |
@@ -95,7 +95,7 @@ Error helpers mean the same everywhere. `ant.IsUniqueViolation` works on all fiv
 
 - Only pgx converts a slice, a map or a plain struct: a `[]string` to `text[]`, a map or a struct to `jsonb`. The MySQL, SQLite and SQL Server drivers take only what `database/sql` converts, so on those four `Open` refuses such a field, naming it, unless its type has a `driver.Valuer` and an `sql.Scanner`. `ant.JSON[T]` stores one as JSON on every database. A field that is only read, such as a `readonly` `map[string]any` from a JSON column, needs only to be read, which ant does (decision 152).
 
-- SQLite has no decimal type. A `decimal.Decimal` in a `NUMERIC` column with a fraction is stored as a `REAL`, so `SumOf` and `Sum` add floats there: 1.10 + 2.20 reads back as 3.3000000000000003. The other four databases add decimals exactly. On SQLite, keep money in integer cents, or in a `TEXT` column summed in Go.
+- SQLite has no decimal type. A `decimal.Decimal` in a `NUMERIC` column with a fraction is stored as a `REAL`, so `SumOf` and `Sum` add floats there: 1.10 + 2.20 reads back as 3.3000000000000003. The other four databases add decimals exactly. On SQLite, keep money in integer cents, or in a `TEXT` column summed in Go: a `TEXT` column compares as text, so a filter or `HAVING` on it orders lexically, with `"9"` past `"10"`. A `decimal.Decimal` argument compared with an expression, as in `HAVING` on a `Sum`, is written `CAST(? AS NUMERIC)`, because the driver binds the decimal's string `Value` as TEXT and an expression's result has no affinity to convert it (#384).
 - A `uint64` above `math.MaxInt64` is refused by the SQLite and SQL Server drivers, through `database/sql`: `uint64 values with high bit set are not supported`. pgx and the MySQL driver take one, into PostgreSQL's `numeric(20,0)`, which ant makes for a `uint64`, and MySQL's `BIGINT UNSIGNED`. pgx still refuses one in an `sql.Null[uint64]`; a `*uint64` or a bare `uint64` field takes it. A key the database generates stays `bigint` on PostgreSQL, as an identity must be an integer, and a foreign key takes the type of the key it refers to.
 - `ant.JSON` and `secure.Value` refuse text that is not valid UTF-8, as a text column does: `encoding/json` would store U+FFFD in its place.
 - pgx writes a pointer to a nil `json.RawMessage` as the JSON `null`, not as `NULL`.

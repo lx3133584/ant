@@ -343,7 +343,7 @@ func (b *ModelBuilder[E]) Discriminator[V comparable](field *V, value V) {
 	b.model.Discriminator, b.model.DiscriminatorValue = f, value
 	column := b.model.Col(f)
 	b.model.Filters = append(b.model.Filters, meta.Filter{
-		Name: "ant.discriminator",
+		Name: meta.DiscriminatorFilter,
 		Build: func(context.Context) (qb.Cond, error) {
 			return qb.Compare{Left: column, Op: qb.OpEq, Right: qb.Param{Value: value}}, nil
 		},
@@ -543,11 +543,18 @@ func (b *ModelBuilder[E]) HasMany[R any](
 	return configureRelation(b, rel)
 }
 
-// HasOne configures a one-to-one relation.
+// HasOne configures a one-to-one relation. For a self-reference, use ForeignKey
+// to identify the key on the related row. Use BelongsTo when the key is on the
+// owner, such as a folder's ParentID.
 func (b *ModelBuilder[E]) HasOne[R any](
 	rel **R,
 ) *RelationBuilder {
-	return configureRelation(b, rel)
+	out := configureRelation(b, rel)
+	if out.relation != nil {
+		out.relation.ExplicitHasOne = true
+	}
+
+	return out
 }
 
 // ManyToMany configures a many-to-many relation through a join table, named with
@@ -565,7 +572,12 @@ func (b *ModelBuilder[E]) ManyToMany[R any](rel *[]R) *RelationBuilder {
 
 // BelongsTo configures a many-to-one relation.
 func (b *ModelBuilder[E]) BelongsTo[R any](rel **R) *RelationBuilder {
-	return configureRelation(b, rel)
+	out := configureRelation(b, rel)
+	if out.relation != nil {
+		out.relation.ExplicitHasOne = false
+	}
+
+	return out
 }
 
 func configureRelation[E, V any](b *ModelBuilder[E], rel *V) *RelationBuilder {

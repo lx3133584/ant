@@ -188,6 +188,10 @@ the same model (`Posts []Article` and `Edited []Article`) are `ErrNoForeignKey` 
 one sets `.ForeignKey`, because both would be guessed onto one key. A relation is not
 a column, so it can't go in `Where` or `OrderBy`.
 
+For a self-reference, use `HasOne(...).ForeignKey(...)` when the key is on the
+related row. Use `BelongsTo(...).ForeignKey(...)` when the key is on the owner
+such as a folder with `ParentID`.
+
 ## Queries
 
 A query is built from a table (`db.Users`) and runs at the call that takes `ctx`.

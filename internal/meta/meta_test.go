@@ -324,6 +324,36 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+func TestSelfHasOneLink(t *testing.T) {
+	type folder struct {
+		ID       int64
+		ParentID *int64
+		Parent   *folder
+		Child    *folder
+	}
+
+	model := Of[folder]()
+	parent, child := model.Relations[0], model.Relations[1]
+	child.ExplicitHasOne = true
+	child.ForeignKey = model.field("ParentID")
+
+	link, err := child.Link()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if link.Target != model || link.BelongsTo || link.Local.Column != "id" ||
+		link.Foreign.Column != "parent_id" {
+		t.Errorf("folder.Child link = %+v", link)
+	}
+
+	parent.ExplicitHasOne = true
+
+	if _, err := parent.Link(); !errors.Is(err, errs.ErrNoForeignKey) {
+		t.Errorf("HasOne without a related-row foreign key = %v, want ErrNoForeignKey", err)
+	}
+}
+
 type post2 struct{ ID int64 }
 
 func TestKeyNormalizesAcrossTypes(t *testing.T) {

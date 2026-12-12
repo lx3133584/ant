@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 
 	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/internal/exec"
@@ -89,6 +90,31 @@ const (
 	// KindCanceled is a request the client stopped waiting for.
 	KindCanceled
 )
+
+// String returns the kind's name, so a log line reads "kind=Invalid" and not
+// "kind=2". The name is the constant name without the Kind prefix, as a gRPC
+// status code prints. A number KindOf never returns keeps the number, so a
+// value that arrives from outside this file stays visible as ErrorKind(7).
+func (k ErrorKind) String() string {
+	switch k {
+	case KindInternal:
+		return "Internal"
+	case KindNotFound:
+		return "NotFound"
+	case KindInvalid:
+		return "Invalid"
+	case KindConflict:
+		return "Conflict"
+	case KindRetry:
+		return "Retry"
+	case KindUnavailable:
+		return "Unavailable"
+	case KindCanceled:
+		return "Canceled"
+	}
+
+	return "ErrorKind(" + strconv.Itoa(int(k)) + ")"
+}
 
 // KindOf returns the kind of err. It reads the driver's code where there is
 // one, and the sentinels ant returns itself. nil is KindInternal: there is no

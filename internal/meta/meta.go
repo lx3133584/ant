@@ -467,11 +467,13 @@ type Relation struct {
 	// struct it embeds, whose relations it inherits.
 	Declarer reflect.Type
 
-	ForeignKey *Field // set by configuration, on either side
-	References *Field // set by configuration
-	OnDelete   Action
-	OnUpdate   Action
-	Pivot      *Pivot // set for many-to-many, by configuration
+	// ExplicitHasOne selects the target side when both models are the same.
+	ExplicitHasOne bool
+	ForeignKey     *Field // set by configuration, on either side
+	References     *Field // set by configuration
+	OnDelete       Action
+	OnUpdate       Action
+	Pivot          *Pivot // set for many-to-many, by configuration
 
 	// ConstraintName, NoForeignKey, and NoIndex shape what migrations declare.
 	ConstraintName string
@@ -621,15 +623,17 @@ func (r *Relation) resolve() (Link, error) {
 		}, nil
 	}
 
+	selfHasOne := r.ExplicitHasOne && r.Owner == target
+
 	if fk := r.ForeignKey; fk != nil {
-		if r.Kind == One && r.Owner.Has(fk) {
+		if r.Kind == One && !selfHasOne && r.Owner.Has(fk) {
 			return parent(fk)
 		}
 
 		return child(fk)
 	}
 
-	if r.Kind == One {
+	if r.Kind == One && !selfHasOne {
 		if fk := r.Owner.field(r.Name + "ID"); fk != nil {
 			return parent(fk)
 		}
@@ -1009,6 +1013,10 @@ type Filter struct {
 
 // SoftDeleteFilter names the built-in filter of a soft-deleted model.
 const SoftDeleteFilter = "ant.soft_delete"
+
+// DiscriminatorFilter names the built-in filter of a model that shares its table
+// by a discriminator.
+const DiscriminatorFilter = "ant.discriminator"
 
 // DeletedAt is the type of a soft delete field. A model with one is deleted by
 // setting it, and queries skip rows where it is set. In JSON it is null for a

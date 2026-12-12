@@ -195,6 +195,7 @@ ant: func (k *ForeignKeyBuilder) OnDelete(action Action) *ForeignKeyBuilder
 ant: func (k *ForeignKeyBuilder) OnUpdate(action Action) *ForeignKeyBuilder
 ant: func (k *ForeignKeyBuilder) References(fields ...FieldRef) *ForeignKeyBuilder
 ant: func (k *KeyBuilder) NotGenerated() *KeyBuilder
+ant: func (k ErrorKind) String() string
 ant: func (m *Merger[T]) Delete() *Merger[T]
 ant: func (m *Merger[T]) Exec(ctx context.Context) (int64, error)
 ant: func (m *Merger[T]) WhenMatched(set ...Assignment) *Merger[T]

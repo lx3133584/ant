@@ -85,6 +85,12 @@ type Syntax struct {
 	// a bare ? beside a DECIMAL, such as a sum, as DECIMAL(65,30): the result
 	// would come back with thirty zeros after the point.
 	CastIntegers bool
+	// CastNumeric writes a bound decimal compared with an expression (a sum, a
+	// max, arithmetic) as CAST(? AS NUMERIC), for a database that binds the
+	// decimal's string Value as TEXT: a column's NUMERIC affinity converts the
+	// text before comparing, but an expression's result has no affinity, and
+	// the database orders every number before every text value (SQLite).
+	CastNumeric bool
 	// GroupsBySelected names a GROUP BY expression's copy in the select list by
 	// its position in GROUP BY, and by its alias in HAVING and ORDER BY, for a
 	// database whose placeholders are not numbered, as MySQL's and MariaDB's are

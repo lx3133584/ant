@@ -42,6 +42,7 @@ var syntax = dialect.Syntax{
 	RunsWhileStreaming: true,
 	NoArrayParams:      true,
 	PlainValues:        true,
+	CastNumeric:        true,
 }
 
 func (impl) Name() string       { return "sqlite" }
