@@ -2,7 +2,6 @@ package ant
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -179,7 +178,7 @@ func picked(j joinedInclude) qb.Cond {
 
 // collectJoined reads rows that hold the root's columns, then each joined model's.
 func (q *Query[T]) collectJoined(ctx context.Context, rows exec.Rows) (out []*T, err error) {
-	defer func() { err = errors.Join(err, rows.Close()) }()
+	defer func() { err = joinCleanup(err, rows.Close()) }()
 
 	model := q.model()
 

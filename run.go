@@ -155,7 +155,7 @@ func (s *state) checkColumns(rows exec.Rows, model *meta.Model) error {
 	if err != nil {
 		// Close so an observing executor's deferred After still runs with
 		// this error; callers do not close after a failed check.
-		return errors.Join(err, rows.Close())
+		return joinCleanup(err, rows.Close())
 	}
 
 	for _, name := range columns {
@@ -176,7 +176,7 @@ func (s *state) checkColumns(rows exec.Rows, model *meta.Model) error {
 // holds. Read into an interface, a NUMERIC or BIGINT UNSIGNED column came as
 // text, which matched no integer key (#206).
 func collectKeys(rows exec.Rows, fields ...*meta.Field) (out [][]any, err error) {
-	defer func() { err = errors.Join(err, rows.Close()) }()
+	defer func() { err = joinCleanup(err, rows.Close()) }()
 
 	values := make([]reflect.Value, len(fields))
 	dests := make([]any, len(fields))
@@ -210,7 +210,7 @@ func collectKeys(rows exec.Rows, fields ...*meta.Field) (out [][]any, err error)
 
 // collect reads all rows and closes them.
 func collect[T any](rows exec.Rows) (out []T, err error) {
-	defer func() { err = errors.Join(err, rows.Close()) }()
+	defer func() { err = joinCleanup(err, rows.Close()) }()
 
 	into, err := scan.For[T](rows)
 	if err != nil {
@@ -246,7 +246,7 @@ const entityBlock = 1024
 // the statement can return, or 0 if it has no limit: the first block is no
 // larger, so that reading one row by its key does not allocate eight.
 func collectEntities[T any](rows exec.Rows, limit int) (out []*T, err error) {
-	defer func() { err = errors.Join(err, rows.Close()) }()
+	defer func() { err = joinCleanup(err, rows.Close()) }()
 
 	into, err := scan.For[T](rows)
 	if err != nil {
@@ -292,7 +292,7 @@ func first[T any](rows exec.Rows) (*T, error) {
 
 // readInto scans one row into v and closes the rows, or returns ErrNotFound.
 func readInto[T any](rows exec.Rows, v *T) (err error) {
-	defer func() { err = errors.Join(err, rows.Close()) }()
+	defer func() { err = joinCleanup(err, rows.Close()) }()
 
 	into, err := scan.For[T](rows)
 	if err != nil {
