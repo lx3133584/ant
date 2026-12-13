@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -147,8 +148,8 @@ func (o *Observed) before(
 	emit := func(err error, duration time.Duration) {
 		outcome := Outcome{Duration: duration, Err: err}
 
-		for i := len(o.Interceptors) - 1; i >= 0; i-- {
-			o.Interceptors[i].After(ctx, s, outcome)
+		for _, interceptor := range slices.Backward(o.Interceptors) {
+			interceptor.After(ctx, s, outcome)
 		}
 	}
 
