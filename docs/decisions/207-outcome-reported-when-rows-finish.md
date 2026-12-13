@@ -7,7 +7,7 @@ tags: [interceptor, outcome, rows, error, metrics, tracing, logging, RETURNING, 
 issues: [423]
 related: [46, 141]
 changed_by: []
-code: [internal/exec/exec.go, internal/exec/observe.go, internal/scan/scan.go, run.go, query.go, raw.go, tx.go, schema.go, intercept.go, aggregate.go]
+code: [internal/exec/exec.go, internal/exec/observe.go, internal/scan/scan.go, exec.go, query.go, query_raw.go, tx.go, model_schema.go, tooling_intercept.go, query_aggregate.go]
 tests: [tests/features/developer_tooling/late_rows_error_test.go, tests/features/developer_tooling/error_outcome_reach_test.go, tests/features/developer_tooling/ensure_created_tx_test.go, tests/features/developer_tooling/ensure_created_bypass_test.go, internal/exec/observe_rows_test.go]
 ---
 
