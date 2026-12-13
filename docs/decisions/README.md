@@ -323,6 +323,7 @@ On 2026-11-20 the decisions moved from one file, `docs/DECISIONS.md`, to a file 
 |---|---|---|---|
 | [46](046-interceptors.md) | Interceptors | active | `Interceptor` `WithLogger` `LogValues` `WithInterceptor` `executor` `otel` |
 | [97](097-spans-name-the-database-the-dialect-talks-to.md) | Spans name the database the dialect talks to | active | `otel` `db.system` `WithDialect` `WithSystem` `tracing` `Interceptor` |
+| [207](207-outcome-reported-when-rows-finish.md) | A statement's outcome is reported when its rows finish, not when QueryContext returns | active | `interceptor` `outcome` `rows` `error` `metrics` `tracing` `logging` `RETURNING` `OUTPUT` |
 
 #### Security
 
@@ -778,7 +779,7 @@ Tags on two or more decisions. Search the headers for the rest: `rg -l '^tags: .
 - `ErrConcurrency`: [31](031-failed-saves.md) [91](091-an-upsert-checks-a-copys-version-on-mysql-and-mariadb.md) [110](110-a-version-the-application-sets-is-the-one-checked.md) [208](208-writes-by-key-carry-the-models-filters.md)
 - `ErrCursor`: [81](081-a-set-operations-members-keep-their-own-paging.md) [143](143-paging-arguments-out-of-range-are-errpaging.md) [171](171-after-pages-a-nullable-column-whose-order-places-its-nulls.md)
 - `ErrNoColumnType`: [134](134-a-type-postgresql-has-a-column-for-maps-to-it-and-reads-back.md) [152](152-open-refuses-values-the-driver-cannot-take.md)
-- `error`: [162](162-a-failed-migration-names-its-statement.md) [177](177-drift-names-what-it-compared.md)
+- `error`: [162](162-a-failed-migration-names-its-statement.md) [177](177-drift-names-what-it-compared.md) [207](207-outcome-reported-when-rows-finish.md)
 - `errors`: [143](143-paging-arguments-out-of-range-are-errpaging.md) [206](206-driver-error-text-is-value-free-by-default.md)
 - `ErrTxDone`: [31](031-failed-saves.md) [155](155-a-bound-transaction-settles-what-its-contexts-did.md)
 - `ErrUnsupported`: [50](050-three-layers-for-migrations.md) [74](074-dialects-state-their-differences.md) [195](195-migrations-run-on-every-database.md)
@@ -834,7 +835,7 @@ Tags on two or more decisions. Search the headers for the rest: `rg -l '^tags: .
 - `Latest`: [65](065-scoped-relations-use-the-same-filter-path.md) [163](163-includejoined-applies-the-relations-own-conditions.md)
 - `LeftJoin`: [136](136-an-outer-joins-side-reads-what-only-the-driver-converts.md) [147](147-a-projection-reads-null-into-a-plain-field-as-zero.md)
 - `lint`: [77](077-layout-is-enforced-by-tools.md) [191](191-ci-runs-vet-before-the-rest.md)
-- `logging`: [68](068-sensitive-values-are-wrapped-when-bound.md) [206](206-driver-error-text-is-value-free-by-default.md)
+- `logging`: [68](068-sensitive-values-are-wrapped-when-bound.md) [206](206-driver-error-text-is-value-free-by-default.md) [207](207-outcome-reported-when-rows-finish.md)
 - `LogValues`: [46](046-interceptors.md) [68](068-sensitive-values-are-wrapped-when-bound.md) [206](206-driver-error-text-is-value-free-by-default.md)
 - `many-to-many`: [33](033-include-shape-functions.md) [64](064-through-relations-are-read-only-pivots.md) [93](093-tracking-follows-what-a-save-wrote.md)
 - `ManyToMany`: [44](044-many-to-many.md) [125](125-open-refuses-a-model-it-would-misread.md) [138](138-a-uint64-column-on-postgresql-is-numeric.md) [182](182-modelled-join-tables-get-pair-unique-and-full-rows.md)
@@ -842,6 +843,7 @@ Tags on two or more decisions. Search the headers for the rest: `rg -l '^tags: .
 - `MaxOf`: [145](145-helpers-take-a-field-of-any-type.md) [160](160-sqlite-time-aggregates-read-text.md)
 - `Merge`: [80](080-every-write-moves-the-version-on.md) [89](089-one-column-one-value.md) [90](090-merge-keeps-what-other-writes-keep.md) [166](166-find-reads-the-row-after-a-bulk-delete.md)
 - `meta`: [87](087-an-embedded-field-must-be-a-struct-value.md) [185](185-an-unexported-embedded-struct-promotes-its-exported-fields.md)
+- `metrics`: [176](176-ants-structs-have-camelcase-json-keys.md) [207](207-outcome-reported-when-rows-finish.md)
 - `migrate`: [11](011-migration-model.md) [50](050-three-layers-for-migrations.md) [60](060-one-program-two-jobs.md) [113](113-a-missing-versions-folder-is-an-error.md) [184](184-the-migrate-commands-name-their-database.md)
 - `migrate-up`: [115](115-a-file-outside-a-transaction-is-recorded-before-it-runs.md) [116](116-code-files-rerun-after-versioned-migrations.md)
 - `migrations`: [49](049-postgresql-first.md) [58](058-squashing-needs-no-coordination.md) [82](082-a-rename-must-land-on-a-name-the-models-have.md) [94](094-migrations-keep-a-columns-dependents-working-while-it.md) [172](172-an-enum-value-renames-in-place.md) [173](173-drift-names-the-types-the-models-use-and-do-not-create.md) [174](174-drift-checks-the-views-that-view-models-read.md) [195](195-migrations-run-on-every-database.md)
@@ -902,7 +904,7 @@ Tags on two or more decisions. Search the headers for the rest: `rg -l '^tags: .
 - `repair`: [56](056-failure.md) [127](127-commands-refuse-to-guess-which-migration-is-meant.md) [198](198-mysql-ddl-files-run-without-a-transaction.md)
 - `repeatable`: [11](011-migration-model.md) [116](116-code-files-rerun-after-versioned-migrations.md)
 - `replica`: [48](048-replicas.md) [187](187-reads-that-serve-a-write-use-the-primary.md)
-- `RETURNING`: [13](013-mariadb-shares-the-mysql-package.md) [122](122-what-the-database-fills-is-read-back-by-key.md) [186](186-insertmany-reads-back-what-the-database-fills.md)
+- `RETURNING`: [13](013-mariadb-shares-the-mysql-package.md) [122](122-what-the-database-fills-is-read-back-by-key.md) [186](186-insertmany-reads-back-what-the-database-fills.md) [207](207-outcome-reported-when-rows-finish.md)
 - `Rollback`: [57](057-drift-compares-what-the-server-stored.md) [70](070-dryrun-really-runs.md) [99](099-a-retried-attempt-leaves-nothing-in-the-tracker.md) [106](106-begin-inside-a-transaction-opens-a-savepoint.md)
 - `rollback`: [121](121-a-rollback-forgets-what-its-transaction-began-tracking.md) [155](155-a-bound-transaction-settles-what-its-contexts-did.md)
 - `Runner`: [194](194-migration-support-is-made-of-replaceable-parts.md) [202](202-ensuredeleted-drops-children-first-and-wipe-runs-on-one-connection.md)
@@ -941,6 +943,7 @@ Tags on two or more decisions. Search the headers for the rest: `rg -l '^tags: .
 - `time`: [1](001-ant-ordered-replaces-cmp-ordered.md) [84](084-every-time-is-bound-in-utc-where-columns-keep-no-zone.md) [92](092-tracked-values-compare-as-stored.md) [160](160-sqlite-time-aggregates-read-text.md) [196](196-column-types-per-database.md)
 - `timestamps`: [25](025-scanning.md) [41](041-automatic-timestamps.md) [182](182-modelled-join-tables-get-pair-unique-and-full-rows.md) [193](193-insertfrom-fills-maintained-columns.md)
 - `token`: [122](122-what-the-database-fills-is-read-back-by-key.md) [139](139-a-field-can-not-ask-for-two-things-ant-can-not-both-do.md) [140](140-an-update-that-changed-nothing-is-checked-against-the-row.md)
+- `tracing`: [97](097-spans-name-the-database-the-dialect-talks-to.md) [207](207-outcome-reported-when-rows-finish.md)
 - `tracker`: [29](029-sessions.md) [99](099-a-retried-attempt-leaves-nothing-in-the-tracker.md) [121](121-a-rollback-forgets-what-its-transaction-began-tracking.md) [153](153-changes-saved-through-another-context-are-reported-by-antvet.md) [155](155-a-bound-transaction-settles-what-its-contexts-did.md)
 - `tracking`: [6](006-return-shapes-and-tracking.md) [142](142-chunk-lets-go-of-a-group-that-has-nothing-to-save.md) [148](148-a-query-with-computed-fields-stays-tracked.md) [166](166-find-reads-the-row-after-a-bulk-delete.md)
 - `transaction`: [22](022-inserts-run-one-statement-per-row.md) [47](047-hooks-run-inside-the-write.md) [56](056-failure.md)
