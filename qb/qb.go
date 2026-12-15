@@ -208,6 +208,8 @@ type IsNull struct {
 type Exists struct {
 	Select *Select
 	Negate bool
+	// Relation marks a subquery built for a relation condition, which correlates to the query around it, so a rename of that query's table must reach it.
+	Relation bool
 }
 
 // Lazy is a condition built at render time, when the call's context is known.
@@ -315,6 +317,17 @@ func Aliased(c Cond, table *TableRef, alias string) Cond {
 		return Or{aliasedConds(c.Children, table, alias)}
 	case Not:
 		return Not{Aliased(c.Child, table, alias)}
+	case Exists:
+		if !c.Relation {
+			return c
+		}
+
+		out := c
+		copied := *c.Select
+		copied.Where = aliasedConds(c.Select.Where, table, alias)
+		out.Select = &copied
+
+		return out
 	}
 
 	return c

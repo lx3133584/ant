@@ -29,6 +29,8 @@ type Cond struct {
 	node qb.Cond
 	refs []*meta.Model
 	err  error
+	// depth is how many relation subqueries this condition nests, so each level names its table differently.
+	depth int
 	// opposite builds what Not makes of the condition, where SQL's NOT would
 	// not match the rows it leaves out. Eq and Ne, and In and NotIn, on a
 	// column that can hold NULL, are each other's opposite, and And and Or
@@ -548,7 +550,12 @@ func deMorgan(conds []Cond, or bool) func() qb.Cond {
 // condition is SQL's NOT, under which a comparison with NULL matches nothing
 // either way: Not(Gt(field, v)) leaves out a NULL field, as Gt does.
 func Not(c Cond) Cond {
-	out := Cond{node: c.negation(), refs: c.refs, err: c.err}
+	out := Cond{
+		node:  c.negation(),
+		refs:  c.refs,
+		err:   c.err,
+		depth: c.depth,
+	}
 
 	if c.opposite != nil {
 		node := c.node
@@ -618,6 +625,7 @@ func merge(conds []Cond) ([]qb.Cond, Cond) {
 		nodes = append(nodes, c.node)
 		out.refs = append(out.refs, c.refs...)
 		out.err = errors.Join(out.err, c.err)
+		out.depth = max(out.depth, c.depth)
 	}
 
 	return nodes, out
@@ -641,12 +649,24 @@ func related[R, V any](rel *V, conds []Cond, negate bool) Cond {
 		return Cond{err: err}
 	}
 
-	stmt, refs, err := relatedSelect(r, link, conds)
+	depth := 1
+
+	for _, c := range conds {
+		if c.depth+1 > depth {
+			depth = c.depth + 1
+		}
+	}
+
+	stmt, refs, err := relatedSelect(r, link, conds, depth)
 	if err != nil {
 		return Cond{err: err}
 	}
 
-	return Cond{node: qb.Exists{Select: stmt, Negate: negate}, refs: refs}
+	return Cond{
+		node:  qb.Exists{Select: stmt, Negate: negate, Relation: true},
+		refs:  refs,
+		depth: depth,
+	}
 }
 
 // relatedAlias names the inner table of a relation subquery, which is needed
@@ -659,13 +679,20 @@ func relatedSelect(
 	r *meta.Relation,
 	link meta.Link,
 	conds []Cond,
+	depth int,
 ) (*qb.Select, []*meta.Model, error) {
+	alias := relatedAlias
+
+	if depth > 1 {
+		alias = fmt.Sprintf("%s_%d", relatedAlias, depth-1)
+	}
+
 	inner := link.Target.Col(link.Foreign)
-	inner.Alias = relatedAlias
+	inner.Alias = alias
 
 	stmt := &qb.Select{
 		Columns: []qb.Selected{{Value: qb.Fragment{SQL: "1"}}},
-		From:    qb.Source{Table: link.Target.Table, Alias: relatedAlias},
+		From:    qb.Source{Table: link.Target.Table, Alias: alias},
 		Where:   []qb.Cond{qb.Compare{Left: inner, Op: qb.OpEq, Right: r.Owner.Col(link.Local)}},
 	}
 
@@ -696,10 +723,10 @@ func relatedSelect(
 
 	stmt.Where = append(
 		stmt.Where,
-		modelFilters(source{model: link.Target, alias: relatedAlias}, nil)...)
+		modelFilters(source{model: link.Target, alias: alias}, nil)...)
 
 	for _, c := range r.Scope {
-		stmt.Where = append(stmt.Where, qb.Aliased(c, link.Target.Table, relatedAlias))
+		stmt.Where = append(stmt.Where, qb.Aliased(c, link.Target.Table, alias))
 	}
 
 	refs := []*meta.Model{r.Owner}
@@ -716,7 +743,7 @@ func relatedSelect(
 	}
 
 	if len(conds) > 0 {
-		stmt.Where = append(stmt.Where, qb.Aliased(merged.node, link.Target.Table, relatedAlias))
+		stmt.Where = append(stmt.Where, qb.Aliased(merged.node, link.Target.Table, alias))
 	}
 
 	return stmt, refs, nil

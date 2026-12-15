@@ -172,3 +172,29 @@ func TestAliasedKeepsCompareOptions(t *testing.T) {
 	require.True(t, got.Decimal)
 	require.Equal(t, "ant_related", got.Left.(qb.Column).Alias)
 }
+
+// Aliased reaches into a relation Exists subquery so its outer correlation
+// follows the enclosing alias, while leaving a plain Exists untouched.
+func TestAliasedRelationExists(t *testing.T) {
+	table := &qb.TableRef{Name: "posts"}
+	col := qb.Column{Table: table, Name: "title"}
+	where := []qb.Cond{qb.Compare{Left: col, Op: qb.OpEq, Right: qb.Param{Value: "hello"}}}
+
+	relation := qb.Aliased(
+		qb.Exists{Select: &qb.Select{Where: where}, Relation: true},
+		table,
+		"ant_related",
+	)
+
+	gotRel := relation.(qb.Exists).Select.Where[0].(qb.Compare).Left.(qb.Column)
+	require.Equal(t, qb.Column{Table: table, Alias: "ant_related", Name: "title"}, gotRel)
+
+	plain := qb.Aliased(
+		qb.Exists{Select: &qb.Select{Where: where}, Relation: false},
+		table,
+		"ant_related",
+	)
+
+	gotPlain := plain.(qb.Exists).Select.Where[0].(qb.Compare).Left.(qb.Column)
+	require.Equal(t, col, gotPlain)
+}

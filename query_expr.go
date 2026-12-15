@@ -350,7 +350,15 @@ func relatedExpr[O, R, V any](rel *V, conds []Cond, value func(*meta.Field) qb.E
 		return Expr[O]{err: err}
 	}
 
-	stmt, refs, err := relatedSelect(r, link, conds)
+	depth := 1
+
+	for _, c := range conds {
+		if c.depth+1 > depth {
+			depth = c.depth + 1
+		}
+	}
+
+	stmt, refs, err := relatedSelect(r, link, conds, depth)
 	if err != nil {
 		return Expr[O]{err: err}
 	}
