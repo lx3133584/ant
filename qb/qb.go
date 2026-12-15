@@ -179,6 +179,9 @@ type Compare struct {
 	// the expression it was built on. A database that binds a decimal as text
 	// casts it where it meets an expression (Syntax.CastNumeric).
 	Decimal bool
+	// Escape is the escape character of a LIKE or ILIKE, written as an ESCAPE
+	// clause, or 0 for the database's default.
+	Escape rune
 }
 
 // In tests membership in a list, or in a subquery if Sub is set.
@@ -283,6 +286,7 @@ func Aliased(c Cond, table *TableRef, alias string) Cond {
 			Op:      c.Op,
 			Right:   expr(c.Right),
 			Decimal: c.Decimal,
+			Escape:  c.Escape,
 		}
 	case In:
 		return In{expr(c.Left), aliasedExprs(c.Values, table, alias), c.Sub, c.Negate}

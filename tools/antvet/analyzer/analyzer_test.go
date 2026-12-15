@@ -9,5 +9,35 @@ import (
 )
 
 func Test(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), analyzer.Analyzer, "models", "example", "dotted")
+	analysistest.Run(
+		t,
+		analysistest.TestData(),
+		analyzer.Analyzer,
+		"models",
+		"example",
+		"dotted",
+		"rawsql",
+		"renamed",
+		"conventioned",
+	)
+}
+
+// TestRawSQLOff runs with -rawsql=false, which leaves raw SQL unchecked.
+func TestRawSQLOff(t *testing.T) {
+	if err := analyzer.Analyzer.Flags.Set("rawsql", "false"); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := analyzer.Analyzer.Flags.Set("rawsql", "true"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	analysistest.Run(
+		t,
+		analysistest.TestData(),
+		analyzer.Analyzer,
+		"rawsqloff",
+	)
 }
