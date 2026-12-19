@@ -33,7 +33,7 @@ type Query[T any] struct {
 }
 
 func newQuery[T any](s *state) *Query[T] {
-	return &Query[T]{builder: builder{state: s, sources: []source{sourceOf[T]()}}}
+	return &Query[T]{state: s, sources: []source{sourceOf[T]()}}
 }
 
 // next returns a copy of q for a builder method to add to. See builder.cloned
@@ -815,7 +815,11 @@ func (q *Query[T]) first(ctx context.Context, key *meta.Field, keyValue any) (*T
 	case err != nil:
 		return nil, err
 	case len(found) == 0:
-		return nil, ErrNotFound
+		if key == nil {
+			keyValue = nil
+		}
+
+		return nil, notFound(q.model(), keyValue)
 	}
 
 	return found[0], nil
@@ -834,7 +838,7 @@ func (q *Query[T]) Single(ctx context.Context) (*T, error) {
 	case err != nil:
 		return nil, err
 	case len(found) == 0:
-		return nil, ErrNotFound
+		return nil, notFound(q.model(), nil)
 	case len(found) > 1:
 		return nil, ErrMultipleRows
 	}
