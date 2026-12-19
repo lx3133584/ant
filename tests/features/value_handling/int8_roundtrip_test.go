@@ -39,9 +39,13 @@ func TestSQLServerInt8SignedRoundTrip(t *testing.T) {
 		table := meta.TableName("Int8RoundTrip")
 		column := meta.ColumnName("Delta")
 
-		for i, v := range []int8{-128, -5, 0, 127} {
-			id := int64(i + 1)
-			require.NoError(t, db.Int8RoundTrips.Insert(ctx, &Int8RoundTrip{ID: id, Delta: v}))
+		for _, v := range []int8{-128, -5, 0, 127} {
+			// ID is a database-generated identity key: leave it zero so SQL
+			// Server assigns it (an explicit value needs IDENTITY_INSERT).
+			row := &Int8RoundTrip{Delta: v}
+			require.NoError(t, db.Int8RoundTrips.Insert(ctx, row))
+			id := row.ID
+			require.NotZero(t, id)
 
 			// Round trip through the int8 field.
 			got, err := db.Int8RoundTrips.Find(ctx, id)
