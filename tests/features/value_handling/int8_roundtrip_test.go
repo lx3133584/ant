@@ -62,7 +62,9 @@ func TestSQLServerInt8SignedRoundTrip(t *testing.T) {
 			// byte wrap. This is the assertion that fails without the int8->int64
 			// bind coercion.
 			var stored int64
-			query := "SELECT " + column + " FROM " + table + " WHERE id = ?"
+			// The raw connection speaks SQL Server's native @p1 placeholder;
+			// ant's ? -> @p1 rewrite happens only inside Bind.
+			query := "SELECT " + column + " FROM " + table + " WHERE id = @p1"
 			require.NoError(t, target.DB.QueryRowContext(ctx, query, id).Scan(&stored))
 			require.Equal(t, int64(v), stored, "persisted value for int8 %d must be signed", v)
 		}
