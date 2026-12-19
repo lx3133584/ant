@@ -26,6 +26,7 @@ func (v *pointerReceiverInt8) Value() (driver.Value, error) {
 	if v == nil {
 		return nil, nil
 	}
+
 	return int64(*v) * 100, nil
 }
 
@@ -156,7 +157,9 @@ func TestSQLServerInt8ValuersAreLeftAlone(t *testing.T) {
 	t.Run("pointer receiver keeps its Value through Bind", func(t *testing.T) {
 		t.Parallel()
 
-		_, args, err := dialect.Bind(sqlserver.Dialect, "SELECT @p1", []any{pointerReceiverInt8(-5)})
+		_, args, err := dialect.Bind(
+			sqlserver.Dialect, "SELECT @p1", []any{pointerReceiverInt8(-5)},
+		)
 		require.NoError(t, err)
 		require.Len(t, args, 1)
 

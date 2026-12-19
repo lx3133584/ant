@@ -16,8 +16,8 @@ import (
 // go-mssqldb otherwise encodes a bare int8 as that unsigned byte, wrapping a
 // negative value (-5 is persisted as 251). The SQL Server dialect binds int8 as
 // int64 to prevent it. The wide scan below reads the persisted column as int64
-// so the assertion cannot be masked by the symmetric wrap when scanning back
-// into an int8 field.
+// to assert the exact stored value directly, independent of how scanning the
+// wrapped narrow number back into an int8 field converts or rejects it.
 type Int8RoundTrip struct {
 	ID    int64
 	Delta int8
