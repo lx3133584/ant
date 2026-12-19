@@ -31,6 +31,7 @@ var syntax = dialect.Syntax{
 	},
 	Unlimited:     "-1",
 	Explain:       "EXPLAIN QUERY PLAN",
+	Truncate:      "DELETE FROM",
 	NoILike:       true,
 	NoRowIn:       true,
 	BareSets:      true,

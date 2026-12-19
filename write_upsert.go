@@ -757,10 +757,14 @@ func (t *Table[T]) InsertMany(
 
 	groups := keyGroups(model, entities)
 
+	// Without DEFAULT in a VALUES list, as on SQLite, a statement leaves out the
+	// columns its rows leave to their defaults, so its rows must agree on them.
+	noDefault := !dialect.Supports(t.state.dialect, dialect.DefaultKeyword)
+
 	// Without a conflict, the rows of a group leave the same columns to their
 	// defaults, so what to read back is the same for all of them. DoNothing
 	// writes no update, so its rows need no such split.
-	if o.conflict == nil || !o.conflict.nothing {
+	if noDefault || o.conflict == nil || !o.conflict.nothing {
 		groups = defaultGroups(model, groups)
 	}
 
@@ -768,6 +772,10 @@ func (t *Table[T]) InsertMany(
 		for _, group := range groups {
 			generated := key != nil && key.Generated && key.Value(unsafe.Pointer(group[0])).IsZero()
 			columns := insertColumns(model, generated)
+
+			if noDefault {
+				columns = withoutZeroDefaults(columns, unsafe.Pointer(group[0]))
+			}
 
 			// With a conflict, rows may be skipped or meet a stored row, so
 			// nothing is read back but the key, as the doc says.
@@ -801,8 +809,9 @@ func (t *Table[T]) InsertMany(
 				dialect.SyntaxOf(t.state.dialect).ParameterLimit()/max(len(columns), 1),
 			)
 
-			if generated && o.conflict == nil && !t.state.dialect.SupportsReturning() {
-				size = 1 // LastInsertId reports one key
+			if generated && o.conflict == nil && !t.state.dialect.SupportsReturning() ||
+				len(columns) == 0 {
+				size = 1 // LastInsertId reports one key; DEFAULT VALUES is one row
 			}
 
 			for batch := range slices.Chunk(group, size) {
@@ -915,6 +924,10 @@ func (t *Table[T]) insertReadingBack(
 
 	limit := dialect.SyntaxOf(t.state.dialect).ParameterLimit()
 	size = min(size, limit/max(len(columns), 1))
+
+	if len(columns) == 0 {
+		size = 1 // DEFAULT VALUES is one row
+	}
 
 	if given {
 		// The SELECT binds each key twice: to find the row, and to name it.
@@ -1133,7 +1146,9 @@ func keyGroups[T any](model *meta.Model, entities []*T) [][]*T {
 // defaultGroups splits each group by which columns with a default its entities
 // leave zero. The insert leaves those to the database, and a conflict's update
 // writes what the rows hold there instead, so each statement holds rows that
-// leave the same columns zero, and its update writes their zero.
+// leave the same columns zero, and its update writes their zero. A database
+// without DEFAULT in a VALUES list needs the same split, since each statement
+// leaves those columns out.
 func defaultGroups[T any](model *meta.Model, groups [][]*T) [][]*T {
 	var defaulted []*meta.Field
 
@@ -1179,6 +1194,14 @@ func defaultGroups[T any](model *meta.Model, groups [][]*T) [][]*T {
 	return out
 }
 
+// withoutZeroDefaults returns columns without those that have a default the
+// entity leaves zero, which the database then fills, as Insert leaves them out.
+func withoutZeroDefaults(columns []*meta.Field, entity unsafe.Pointer) []*meta.Field {
+	return slices.DeleteFunc(slices.Clone(columns), func(f *meta.Field) bool {
+		return f.Default && f.Value(entity).IsZero()
+	})
+}
+
 func insertColumns(model *meta.Model, generated bool) []*meta.Field {
 	if !generated {
 		return model.Writable()
@@ -1206,6 +1229,10 @@ func insertRows[T any](model *meta.Model, batch []*T, columns []*meta.Field) *qb
 
 	for i, e := range batch {
 		stmt.Rows[i] = values.row(i, columns, unsafe.Pointer(e))
+	}
+
+	if len(columns) == 0 {
+		stmt.Rows = nil // a row of only defaults is DEFAULT VALUES
 	}
 
 	return stmt
@@ -1560,9 +1587,13 @@ func (t *Table[T]) UpdateMany(
 	return total, nil
 }
 
-// Truncate removes every row, faster than Delete, and cannot be used on a table
-// that others refer to unless they are empty too. It stops tracking nothing, so
-// call ClearTracked if the context holds these rows.
+// Truncate removes every row, faster than Delete. On PostgreSQL, MySQL, MariaDB,
+// and SQL Server, it runs TRUNCATE TABLE and cannot be used on a table that
+// others refer to unless they are empty too. On SQLite, it runs DELETE FROM:
+// foreign keys with ON DELETE CASCADE or SET NULL quietly delete or null child
+// rows instead of refusing, and AUTOINCREMENT is not reset (like PostgreSQL,
+// unlike MySQL and SQL Server). It stops tracking nothing, so call ClearTracked
+// if the context holds these rows.
 func (t *Table[T]) Truncate(ctx context.Context) error {
 	model, err := t.model()
 	if err != nil {
@@ -1575,7 +1606,7 @@ func (t *Table[T]) Truncate(ctx context.Context) error {
 		name = t.state.dialect.Quote(model.Table.Schema) + "." + name
 	}
 
-	_, err = t.state.exec.ExecContext(ctx, "TRUNCATE TABLE "+name)
+	_, err = t.state.exec.ExecContext(ctx, dialect.SyntaxOf(t.state.dialect).TruncateCommand()+name)
 
 	return err
 }
