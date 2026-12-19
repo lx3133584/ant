@@ -1,7 +1,10 @@
 package dialect_test
 
 import (
+	"database/sql/driver"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/dialect/postgres"
@@ -9,6 +12,22 @@ import (
 )
 
 type sqlServerDelta int8
+
+// valueReceiverInt8 converts itself with a value-receiver Value, so rewriting
+// its dynamic kind to int64 would silently drop the custom conversion.
+type valueReceiverInt8 int8
+
+func (v valueReceiverInt8) Value() (driver.Value, error) { return int64(v) * 10, nil }
+
+// pointerReceiverInt8 converts itself only on the pointer method set.
+type pointerReceiverInt8 int8
+
+func (v *pointerReceiverInt8) Value() (driver.Value, error) {
+	if v == nil {
+		return nil, nil
+	}
+	return int64(*v) * 100, nil
+}
 
 func TestSQLServerBindsInt8AsInt64(t *testing.T) {
 	t.Parallel()
@@ -87,5 +106,74 @@ func TestSQLServerBindsInt8AsInt64(t *testing.T) {
 		if !ok || n != -5 {
 			t.Fatalf("Bind() arg = %#v (%T), want int64(-5)", args[0], args[0])
 		}
+	})
+}
+
+func TestSQLServerInt8ValuersAreLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	t.Run("value receiver keeps its Value through Arg", func(t *testing.T) {
+		t.Parallel()
+
+		got := dialect.Arg(sqlserver.Dialect, valueReceiverInt8(-5))
+
+		v, ok := got.(valueReceiverInt8)
+		require.True(t, ok, "Arg(value-receiver Valuer) = %#v (%T), want the named type", got, got)
+
+		dv, err := v.Value()
+		require.NoError(t, err)
+		require.Equal(t, int64(-50), dv, "the custom Value must still run")
+	})
+
+	t.Run("pointer receiver keeps its Value through Arg", func(t *testing.T) {
+		t.Parallel()
+
+		got := dialect.Arg(sqlserver.Dialect, pointerReceiverInt8(-5))
+
+		v, ok := got.(*pointerReceiverInt8)
+		require.True(t, ok, "Arg(pointer-receiver Valuer) = %#v (%T), want *named type", got, got)
+
+		dv, err := v.Value()
+		require.NoError(t, err)
+		require.Equal(t, int64(-500), dv, "the pointer Value must still run")
+	})
+
+	t.Run("value receiver keeps its Value through Bind", func(t *testing.T) {
+		t.Parallel()
+
+		_, args, err := dialect.Bind(sqlserver.Dialect, "SELECT @p1", []any{valueReceiverInt8(-5)})
+		require.NoError(t, err)
+		require.Len(t, args, 1)
+
+		v, ok := args[0].(valueReceiverInt8)
+		require.True(t, ok, "Bind() arg = %#v (%T), want the named type", args[0], args[0])
+
+		dv, err := v.Value()
+		require.NoError(t, err)
+		require.Equal(t, int64(-50), dv)
+	})
+
+	t.Run("pointer receiver keeps its Value through Bind", func(t *testing.T) {
+		t.Parallel()
+
+		_, args, err := dialect.Bind(sqlserver.Dialect, "SELECT @p1", []any{pointerReceiverInt8(-5)})
+		require.NoError(t, err)
+		require.Len(t, args, 1)
+
+		v, ok := args[0].(*pointerReceiverInt8)
+		require.True(t, ok, "Bind() arg = %#v (%T), want *named type", args[0], args[0])
+
+		dv, err := v.Value()
+		require.NoError(t, err)
+		require.Equal(t, int64(-500), dv)
+	})
+
+	t.Run("a plain named int8 without Value is still coerced", func(t *testing.T) {
+		t.Parallel()
+
+		got := dialect.Arg(sqlserver.Dialect, sqlServerDelta(-5))
+		n, ok := got.(int64)
+		require.True(t, ok, "Arg(non-Valuer named int8) = %#v (%T), want int64", got, got)
+		require.Equal(t, int64(-5), n)
 	})
 }

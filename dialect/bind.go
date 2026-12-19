@@ -55,14 +55,26 @@ func Bind(d Dialect, query string, args []any) (string, []any, error) {
 // coerceInt8Kind rewrites a value whose dynamic kind is int8 to int64 so a
 // driver that encodes one-byte ints as unsigned tinyint cannot wrap a negative
 // value. Named types with an int8 underlying kind are converted too, as are
-// non-nil pointers to them; a nil pointer is left as nil. Values of every other
-// kind pass through unchanged.
+// non-nil pointers to them; a nil pointer is left as nil. Values that convert
+// themselves through driver.Valuer are left untouched, as are values of every
+// other kind.
 func coerceInt8Kind(v any) any {
 	if v == nil {
 		return v
 	}
 
+	// Keep a self-converting type's Value() implementation. A value receiver is
+	// found on v directly; a pointer receiver is found on a pointer to the named
+	// int8 kind because Arg() runs this before addressed() promotes the value.
+	if _, ok := v.(driver.Valuer); ok {
+		return v
+	}
+
 	rv := reflect.ValueOf(v)
+
+	if rv.Kind() == reflect.Int8 && reflect.PointerTo(rv.Type()).Implements(valuerType) {
+		return v
+	}
 
 	switch rv.Kind() {
 	case reflect.Int8:
@@ -73,9 +85,8 @@ func coerceInt8Kind(v any) any {
 		}
 
 		n := rv.Elem().Int()
-		out := int64(n)
 
-		return &out
+		return &n
 	}
 
 	return v
