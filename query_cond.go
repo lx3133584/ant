@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"strings"
 	"time"
@@ -246,12 +247,33 @@ func inList(column qb.Expr, values []qb.Expr, null, negate, nullable bool) qb.Co
 	return orNull(in, column)
 }
 
-// isNull reports whether v is stored as NULL: a nil pointer, or a value such
-// as an invalid sql.Null[T] that converts to nil.
+// isNull reports whether v is stored as NULL: an invalid value, a nil pointer
+// or slice (including a named []byte type), a zero netip address/prefix, or a
+// Valuer such as an invalid sql.Null[T] that converts to nil. These mirror the
+// write-side predicates in bind.go and dialect/render.go.
 func isNull(v any) bool {
 	rv := reflect.ValueOf(v)
-	if !rv.IsValid() || rv.Kind() == reflect.Pointer && rv.IsNil() {
+	if !rv.IsValid() {
 		return true
+	}
+
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return true
+	}
+
+	// A nil slice (including a named []byte type) is stored as NULL unless it
+	// states its own encoding through driver.Valuer, which the branch below asks.
+	if rv.Kind() == reflect.Slice && rv.IsNil() {
+		if _, ok := v.(driver.Valuer); !ok {
+			return true
+		}
+	}
+
+	switch x := v.(type) {
+	case netip.Addr:
+		return !x.IsValid()
+	case netip.Prefix:
+		return !x.IsValid()
 	}
 
 	if valuer, ok := v.(driver.Valuer); ok {
