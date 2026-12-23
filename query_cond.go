@@ -2,6 +2,7 @@ package ant
 
 import (
 	"cmp"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -247,39 +248,59 @@ func inList(column qb.Expr, values []qb.Expr, null, negate, nullable bool) qb.Co
 	return orNull(in, column)
 }
 
-// isNull reports whether v is stored as NULL: an invalid value, a nil pointer
-// or slice (including a named []byte type), a zero netip address/prefix, or a
-// Valuer such as an invalid sql.Null[T] that converts to nil. These mirror the
-// write-side predicates in bind.go and dialect/render.go.
+// isNull reports whether v is stored as NULL: a nil pointer, slice or map, the
+// zero value of a netip address or prefix, or a value such as an invalid
+// sql.Null[T] that converts to nil. A write stores the same ones as NULL.
 func isNull(v any) bool {
-	rv := reflect.ValueOf(v)
-	if !rv.IsValid() {
-		return true
-	}
+	valuer, converts := v.(driver.Valuer)
 
-	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Invalid:
 		return true
-	}
-
-	// A nil slice (including a named []byte type) is stored as NULL unless it
-	// states its own encoding through driver.Valuer, which the branch below asks.
-	if rv.Kind() == reflect.Slice && rv.IsNil() {
-		if _, ok := v.(driver.Valuer); !ok {
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return true
+		}
+	case reflect.Slice, reflect.Map:
+		// One with a conversion of its own says itself what nil is.
+		if rv.IsNil() && !converts {
 			return true
 		}
 	}
 
-	switch x := v.(type) {
-	case netip.Addr:
-		return !x.IsValid()
-	case netip.Prefix:
-		return !x.IsValid()
+	if zeroNetip(v) {
+		return true
 	}
 
-	if valuer, ok := v.(driver.Valuer); ok {
+	if converts {
 		value, err := valuer.Value()
 
 		return err == nil && value == nil
+	}
+
+	return false
+}
+
+// zeroNetip reports whether v holds the zero netip.Addr or netip.Prefix, which is
+// no address and is written as NULL.
+func zeroNetip(v any) bool {
+	switch v := v.(type) {
+	case netip.Addr:
+		return !v.IsValid()
+	case *netip.Addr:
+		return v != nil && !v.IsValid()
+	case netip.Prefix:
+		return !v.IsValid()
+	case *netip.Prefix:
+		return v != nil && !v.IsValid()
+	case sql.Null[netip.Addr]:
+		return v.Valid && !v.V.IsValid()
+	case sql.Null[*netip.Addr]:
+		return v.Valid && zeroNetip(v.V)
+	case sql.Null[netip.Prefix]:
+		return v.Valid && !v.V.IsValid()
+	case sql.Null[*netip.Prefix]:
+		return v.Valid && zeroNetip(v.V)
 	}
 
 	return false

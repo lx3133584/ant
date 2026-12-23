@@ -1,6 +1,7 @@
 package querying
 
 import (
+	"database/sql"
 	"net/netip"
 	"testing"
 
@@ -142,5 +143,88 @@ func TestConformanceNilByteSliceMatchesNull(t *testing.T) {
 		n, err = db.Rows.Where(ant.Col(&nullZeroBytesFields.Data).Ne(none)).Count(ctx)
 		require.NoError(t, err)
 		assert.EqualValues(t, 1, n, "Ne nil []byte matches the valued row")
+	})
+}
+
+// nullZeroShapes holds the other shapes that are stored as NULL: a pointer to a
+// zero address, and an sql.Null around one.
+type nullZeroShapes struct {
+	ID   int64
+	Name string
+	IP   *netip.Addr `ant:"token"`
+	Net  sql.Null[netip.Prefix]
+}
+
+type nullZeroShapesDB struct {
+	ant.Context
+	Rows ant.Table[nullZeroShapes]
+}
+
+var nullZeroShapesFields = ant.Fields[nullZeroShapes]()
+
+func TestConformanceWrappedZeroNetipMatchesNull(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db, err := ant.Open[nullZeroShapesDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		zero := sql.Null[netip.Prefix]{Valid: true}
+		session := ant.Session(db)
+		row := &nullZeroShapes{Name: "a", IP: &netip.Addr{}, Net: zero}
+		require.NoError(t, session.Rows.Insert(ctx, row))
+
+		n, err := db.Rows.Where(ant.Eq(&nullZeroShapesFields.IP, &netip.Addr{})).Count(ctx)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, n, "Eq pointer to a zero Addr matches NULL")
+
+		n, err = db.Rows.Where(ant.Eq(&nullZeroShapesFields.Net, zero)).Count(ctx)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, n, "Eq sql.Null of a zero Prefix matches NULL")
+
+		// The token still holds the pointer the insert wrote as NULL.
+		row.Name = "renamed"
+
+		assert.NoError(t, session.SaveChanges(ctx))
+	})
+}
+
+// nullZeroNative has the nil shapes only PostgreSQL has a column for.
+type nullZeroNative struct {
+	ID   int64
+	Meta map[string]any
+	Tags []string
+}
+
+type nullZeroNativeDB struct {
+	ant.Context
+	Rows ant.Table[nullZeroNative]
+}
+
+var nullZeroNativeFields = ant.Fields[nullZeroNative]()
+
+func TestConformanceNilMapAndArrayMatchNull(t *testing.T) {
+	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db, err := ant.Open[nullZeroNativeDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		require.NoError(t, db.Rows.Insert(ctx,
+			&nullZeroNative{},
+			&nullZeroNative{Meta: map[string]any{}, Tags: []string{}},
+		))
+
+		for name, cond := range map[string]ant.Cond{
+			"map":   ant.Col(&nullZeroNativeFields.Meta).Eq(nil),
+			"array": ant.Col(&nullZeroNativeFields.Tags).Eq(nil),
+		} {
+			rows, err := db.Rows.Where(cond).All(ctx)
+			require.NoError(t, err)
+			require.Len(t, rows, 1, name)
+			assert.EqualValues(t, 1, rows[0].ID, name)
+		}
 	})
 }

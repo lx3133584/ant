@@ -1,6 +1,7 @@
 package ant
 
 import (
+	"database/sql"
 	"net/netip"
 	"testing"
 
@@ -32,6 +33,25 @@ func TestIsNull(t *testing.T) {
 		{"valid netip.Addr", validAddr, false},
 		{"zero netip.Prefix", prefix, true},
 		{"valid netip.Prefix", validPrefix, false},
+		{"pointer to a zero netip.Addr", &addr, true},
+		{"pointer to a valid netip.Addr", &validAddr, false},
+		{"nil pointer to a netip.Addr", (*netip.Addr)(nil), true},
+		{"pointer to a zero netip.Prefix", &prefix, true},
+		{"pointer to a valid netip.Prefix", &validPrefix, false},
+		{"invalid sql.Null of an address", sql.Null[netip.Addr]{V: validAddr}, true},
+		{"sql.Null of a zero netip.Addr", sql.Null[netip.Addr]{Valid: true}, true},
+		{"sql.Null of a valid netip.Addr", sql.Null[netip.Addr]{V: validAddr, Valid: true}, false},
+		{"sql.Null of a pointer to a zero", sql.Null[*netip.Addr]{V: &addr, Valid: true}, true},
+		{"sql.Null of a zero netip.Prefix", sql.Null[netip.Prefix]{Valid: true}, true},
+		{
+			"sql.Null of a pointer to a prefix",
+			sql.Null[*netip.Prefix]{V: &validPrefix, Valid: true},
+			false,
+		},
+		{"nil map", map[string]any(nil), true},
+		{"empty map is a value", map[string]any{}, false},
+		{"nil []string", []string(nil), true},
+		{"nil slice that converts itself", JSON[[]string]{}, false},
 		{"string is a value", "x", false},
 		{"int is a value", 0, false},
 	}
