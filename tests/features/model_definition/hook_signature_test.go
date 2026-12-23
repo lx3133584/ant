@@ -2,150 +2,111 @@ package model_definition
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/skudra-go/ant"
+	"github.com/skudra-go/ant/tests/features/fixture"
 )
 
-// Hook methods that exist but do not match the signature ant calls. They used
-// to fail the interface assertion in hooksOf and be silently treated as absent.
-type SigValidateMissingError struct{ ID int64 }
+// Guest has hooks ant would never call: each has a hook's name and not its
+// signature.
+type Guest struct{ ID int64 }
 
-func (SigValidateMissingError) Validate(context.Context) {}
+func (*Guest) BeforeInsert() error                           { return nil }
+func (*Guest) AfterInsert(context.Context)                   {}
+func (*Guest) BeforeUpdate(context.Context) (bool, error)    { return false, nil }
+func (Guest) AfterUpdate()                                   {}
+func (*Guest) BeforeDelete(context.Context, int) error       { return nil }
+func (Guest) AfterDelete(int) error                          { return nil }
+func (*Guest) AfterLoad() error                              { return nil }
+func (*Guest) AfterInclude(context.Context, ...string) error { return nil }
 
-type SigValidateMissingCtx struct{ ID int64 }
+// GuestStay reaches Guest through a relation only.
+type GuestStay struct {
+	ID      int64
+	GuestID int64
+	Guest   *Guest
+}
 
-func (SigValidateMissingCtx) Validate() error { return nil }
+// GuestDB holds the stays.
+type GuestDB struct {
+	ant.Context
+	Stays ant.Table[GuestStay]
+}
 
-type SigBeforeInsertMissingReturn struct{ ID int64 }
+// otherORM stands for the handle another library passes to its hooks, as *gorm.DB.
+type otherORM struct{}
 
-func (SigBeforeInsertMissingReturn) BeforeInsert(context.Context) {}
+// Regular has every hook as ant calls it.
+type Regular struct{ ID int64 }
 
-type SigBeforeDeleteExtraArg struct{ ID int64 }
+func (Regular) Validate(context.Context) error      { return nil }
+func (*Regular) BeforeInsert(context.Context) error { return nil }
+func (*Regular) AfterInsert(context.Context) error  { return nil }
+func (*Regular) BeforeUpdate(context.Context) error { return nil }
+func (*Regular) AfterUpdate(context.Context) error  { return nil }
+func (*Regular) BeforeDelete(context.Context) error { return nil }
+func (Regular) AfterDelete(context.Context) error   { return nil }
+func (*Regular) AfterLoad(context.Context) error    { return nil }
+func (*Regular) AfterInclude(context.Context) error { return nil }
 
-func (SigBeforeDeleteExtraArg) BeforeDelete(context.Context, int) error { return nil }
+// Audited gives the hook to the models that embed it.
+type Audited struct{}
 
-type SigAfterUpdateMissingCtx struct{ ID int64 }
+func (*Audited) BeforeInsert(context.Context) error { return nil }
 
-func (SigAfterUpdateMissingCtx) AfterUpdate() error { return nil }
+// Mixed gets one hook from Audited, has one for another library, and a Validate
+// that its own code calls.
+type Mixed struct {
+	Audited
 
-type SigAfterLoadMissingReturn struct{ ID int64 }
-
-func (SigAfterLoadMissingReturn) AfterLoad(context.Context) {}
-
-type SigAfterIncludeMissingCtx struct{ ID int64 }
-
-func (SigAfterIncludeMissingCtx) AfterInclude() error { return nil }
-
-// All nine lifecycle hooks with the correct pointer-receiver shape.
-type SigGoodHooks struct{ ID int64 }
-
-func (*SigGoodHooks) Validate(context.Context) error     { return nil }
-func (*SigGoodHooks) BeforeInsert(context.Context) error { return nil }
-func (*SigGoodHooks) AfterInsert(context.Context) error  { return nil }
-func (*SigGoodHooks) BeforeUpdate(context.Context) error { return nil }
-func (*SigGoodHooks) AfterUpdate(context.Context) error  { return nil }
-func (*SigGoodHooks) BeforeDelete(context.Context) error { return nil }
-func (*SigGoodHooks) AfterDelete(context.Context) error  { return nil }
-func (*SigGoodHooks) AfterLoad(context.Context) error    { return nil }
-func (*SigGoodHooks) AfterInclude(context.Context) error { return nil }
-
-// A correct hook promoted from an embedded base must not be reported.
-type SigEmbeddedBase struct{}
-
-func (SigEmbeddedBase) Validate(context.Context) error { return nil }
-
-type SigEmbeddedGood struct {
 	ID int64
-	SigEmbeddedBase
 }
 
-func TestWrongHookSignatureReportedAtConfiguration(t *testing.T) {
-	cases := []struct {
-		name   string
-		method string
-		err    error
-	}{
-		{
-			name:   "Validate without error return",
-			method: "Validate",
-			err: func() error {
-				_, _, e := ant.TableOf[SigValidateMissingError]()
+func (*Mixed) BeforeUpdate(*otherORM) error              { return nil }
+func (*Mixed) AfterLoad(context.Context, otherORM) error { return nil }
+func (*Mixed) Validate() error                           { return errors.New("not ant's to call") }
 
-				return e
-			}(),
-		},
-		{
-			name:   "Validate without ctx",
-			method: "Validate",
-			err: func() error {
-				_, _, e := ant.TableOf[SigValidateMissingCtx]()
+// A method with a hook's name and another signature would never run, so opening the
+// database says how to declare it.
+func TestHookWithAnotherSignature(t *testing.T) {
+	_, _, err := ant.TableOf[Guest]()
 
-				return e
-			}(),
-		},
-		{
-			name:   "BeforeInsert without error return",
-			method: "BeforeInsert",
-			err: func() error {
-				_, _, e := ant.TableOf[SigBeforeInsertMissingReturn]()
-
-				return e
-			}(),
-		},
-		{
-			name:   "BeforeDelete with extra argument",
-			method: "BeforeDelete",
-			err: func() error {
-				_, _, e := ant.TableOf[SigBeforeDeleteExtraArg]()
-
-				return e
-			}(),
-		},
-		{
-			name:   "AfterUpdate without ctx",
-			method: "AfterUpdate",
-			err: func() error {
-				_, _, e := ant.TableOf[SigAfterUpdateMissingCtx]()
-
-				return e
-			}(),
-		},
-		{
-			name:   "AfterLoad without error return",
-			method: "AfterLoad",
-			err: func() error {
-				_, _, e := ant.TableOf[SigAfterLoadMissingReturn]()
-
-				return e
-			}(),
-		},
-		{
-			name:   "AfterInclude without ctx",
-			method: "AfterInclude",
-			err: func() error {
-				_, _, e := ant.TableOf[SigAfterIncludeMissingCtx]()
-
-				return e
-			}(),
-		},
+	for _, hook := range []string{
+		"BeforeInsert",
+		"AfterInsert",
+		"BeforeUpdate",
+		"AfterUpdate",
+		"BeforeDelete",
+		"AfterDelete",
+		"AfterLoad",
+		"AfterInclude",
+	} {
+		require.ErrorContains(
+			t,
+			err,
+			"ant: Guest."+hook+" is never called: declare it as func (*Guest) "+
+				hook+"(ctx context.Context) error",
+		)
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Error(t, tc.err)
-			require.ErrorContains(t, tc.err, tc.method+" is never called")
-			require.ErrorContains(t, tc.err, tc.method+"(ctx context.Context) error")
+	t.Run("a model that only a relation reaches", func(t *testing.T) {
+		fixture.Each(t, func(t *testing.T, target fixture.Target) {
+			_, err := ant.Open[GuestDB](t.Context(), target.Dialect, target.DSN)
+			require.ErrorContains(t, err, "Guest.BeforeInsert is never called")
 		})
-	}
+	})
 }
 
-func TestCorrectHookSignatureNotReported(t *testing.T) {
-	_, _, err := ant.TableOf[SigGoodHooks]()
+// Hooks as ant calls them are fine, embedded or not, and so are methods that are
+// not ant's: another library's hooks, and a Validate of the application's own.
+func TestMethodsThatAreNotHooks(t *testing.T) {
+	_, _, err := ant.TableOf[Regular]()
 	require.NoError(t, err)
 
-	_, _, err = ant.TableOf[SigEmbeddedGood]()
+	_, _, err = ant.TableOf[Mixed]()
 	require.NoError(t, err)
 }

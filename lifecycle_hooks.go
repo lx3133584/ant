@@ -132,19 +132,13 @@ func hooksOf(m *meta.Model) hookKinds {
 	return h
 }
 
-// hookSignature is a lifecycle method ant invokes and the interface its
-// signature must satisfy.
-type hookSignature struct {
-	name  string
-	iface reflect.Type
-}
-
-// lifecycleHookSignatures lists every lifecycle hook ant invokes: the
-// write/validation hooks hooksOf detects and the read-path hooks query.go
-// asserts separately. Each is detected by interface satisfaction, so a
-// same-named method with a wrong signature is otherwise silently skipped.
-var lifecycleHookSignatures = [...]hookSignature{
-	{"Validate", reflect.TypeFor[Validator]()},
+// hookMethods names every hook by its method. Validate is not one of them: an
+// application often has a Validate() error of its own, for its forms or its API,
+// which ant was never meant to call.
+var hookMethods = [...]struct {
+	name string
+	hook reflect.Type
+}{
 	{"BeforeInsert", reflect.TypeFor[BeforeInserter]()},
 	{"AfterInsert", reflect.TypeFor[AfterInserter]()},
 	{"BeforeUpdate", reflect.TypeFor[BeforeUpdater]()},
@@ -155,37 +149,50 @@ var lifecycleHookSignatures = [...]hookSignature{
 	{"AfterInclude", reflect.TypeFor[AfterIncluder]()},
 }
 
-// hookSignatureError reports every hook method that exists on the pointer type
-// but does not implement the interface ant calls. hooksOf would treat such a
-// method as absent (Implements is false), so without this diagnostic the hook
-// is silently never run. A missing method is fine; only a same-named method with
-// a mismatched signature is reported.
-func hookSignatureError(t reflect.Type) error {
-	ptr := reflect.PointerTo(t)
-
+// hookSignatures reports the methods of model type t that have a hook's name and
+// not its signature. ant finds a hook by its interface, so such a method would
+// never run, and nothing would say so (#648).
+func hookSignatures(t reflect.Type) error {
 	var problems []error
 
-	for _, h := range lifecycleHookSignatures {
-		if ptr.Implements(h.iface) {
-			continue
-		}
+	p := reflect.PointerTo(t)
 
-		method, ok := ptr.MethodByName(h.name)
-		if !ok {
+	for _, h := range hookMethods {
+		method, ok := p.MethodByName(h.name)
+		if !ok || p.Implements(h.hook) || anotherLibrarys(method.Type) {
 			continue
 		}
 
 		problems = append(problems, fmt.Errorf(
-			"ant: %s.%s is never called: its signature %s does not match the hook; declare it as func (*%s) %s(ctx context.Context) error",
-			t.Name(),
-			h.name,
-			method.Type,
+			"ant: %[1]s.%[2]s is never called: declare it as func (*%[1]s) %[2]s(ctx context.Context) error",
 			t.Name(),
 			h.name,
 		))
 	}
 
 	return errors.Join(problems...)
+}
+
+// anotherLibrarys reports whether a method, with its receiver first, takes a type
+// of some package other than context, as GORM's BeforeUpdate(*gorm.DB) error does.
+// A model moved to ant one query at a time keeps the hooks of the library it is
+// still used with.
+func anotherLibrarys(method reflect.Type) bool {
+	for in := range method.Ins() {
+		if in == method.In(0) {
+			continue
+		}
+
+		for in.Kind() == reflect.Pointer {
+			in = in.Elem()
+		}
+
+		if path := in.PkgPath(); path != "" && path != "context" {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (n *node) hook(ctx context.Context, run func(any) error) error {
