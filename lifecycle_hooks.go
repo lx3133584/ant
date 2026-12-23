@@ -132,6 +132,62 @@ func hooksOf(m *meta.Model) hookKinds {
 	return h
 }
 
+// hookSignature is a lifecycle method ant invokes and the interface its
+// signature must satisfy.
+type hookSignature struct {
+	name  string
+	iface reflect.Type
+}
+
+// lifecycleHookSignatures lists every lifecycle hook ant invokes: the
+// write/validation hooks hooksOf detects and the read-path hooks query.go
+// asserts separately. Each is detected by interface satisfaction, so a
+// same-named method with a wrong signature is otherwise silently skipped.
+var lifecycleHookSignatures = [...]hookSignature{
+	{"Validate", reflect.TypeFor[Validator]()},
+	{"BeforeInsert", reflect.TypeFor[BeforeInserter]()},
+	{"AfterInsert", reflect.TypeFor[AfterInserter]()},
+	{"BeforeUpdate", reflect.TypeFor[BeforeUpdater]()},
+	{"AfterUpdate", reflect.TypeFor[AfterUpdater]()},
+	{"BeforeDelete", reflect.TypeFor[BeforeDeleter]()},
+	{"AfterDelete", reflect.TypeFor[AfterDeleter]()},
+	{"AfterLoad", reflect.TypeFor[AfterLoader]()},
+	{"AfterInclude", reflect.TypeFor[AfterIncluder]()},
+}
+
+// hookSignatureError reports every hook method that exists on the pointer type
+// but does not implement the interface ant calls. hooksOf would treat such a
+// method as absent (Implements is false), so without this diagnostic the hook
+// is silently never run. A missing method is fine; only a same-named method with
+// a mismatched signature is reported.
+func hookSignatureError(t reflect.Type) error {
+	ptr := reflect.PointerTo(t)
+
+	var problems []error
+
+	for _, h := range lifecycleHookSignatures {
+		if ptr.Implements(h.iface) {
+			continue
+		}
+
+		method, ok := ptr.MethodByName(h.name)
+		if !ok {
+			continue
+		}
+
+		problems = append(problems, fmt.Errorf(
+			"ant: %s.%s is never called: its signature %s does not match the hook; declare it as func (*%s) %s(ctx context.Context) error",
+			t.Name(),
+			h.name,
+			method.Type,
+			t.Name(),
+			h.name,
+		))
+	}
+
+	return errors.Join(problems...)
+}
+
 func (n *node) hook(ctx context.Context, run func(any) error) error {
 	if ctx.Value(skipHooks{}) != nil {
 		return nil

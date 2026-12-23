@@ -168,6 +168,12 @@ func configureBases(model *meta.Model, t reflect.Type, path string) error {
 // reflection, so a model reached only through a relation is configured too.
 func configureModel(model *meta.Model) {
 	model.Configure(func() error {
+		// A same-named hook with a wrong signature would fail the interface
+		// assertion in hooksOf and be silently skipped; fail configuration.
+		if err := hookSignatureError(model.Type); err != nil {
+			return err
+		}
+
 		applyConventions(model)
 		configureMixins(model)
 
