@@ -578,6 +578,10 @@ func (q *Query[T]) read(
 	key *meta.Field,
 	keyValue any,
 ) ([]*T, error) {
+	if key != nil {
+		keyValue = asDay(key, keyValue)
+	}
+
 	if text, args, ok := q.cachedSQL(key, keyValue, limit); ok {
 		return q.fetchSQL(ctx, limit, text, args)
 	}
@@ -723,7 +727,7 @@ func (q *Query[T]) refreshLocked(ctx context.Context, instance, row *T) error {
 	if entry.State == track.Deleted || entry.Dirty() || entry.KeyChanged() {
 		key, _ := entry.OriginalKey()
 
-		return &ConcurrencyError{Model: q.model().Type.Name(), Key: key}
+		return concurrencyError(q.model(), key)
 	}
 
 	before := *instance

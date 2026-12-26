@@ -291,6 +291,10 @@ On MySQL and MariaDB, a column the server fills (`default=CURRENT_TIMESTAMP`)
 needs a session in UTC for all three: set `time_zone` in the DSN.
 `Past`, `Future`, and `Today` refuse `UnixTime` and `UnixMilli` columns: use
 `Lt` or `Gt` with a cutoff of the field's type, or `Gte` and `Lt` for a day range.
+Times are stored in UTC on every database, also in a PostgreSQL `timestamp`
+column, which keeps no zone. For a PostgreSQL column declared
+`b.Column(&T.Day).Type("date")`, a time stands for the day it shows in its own
+zone. An argument of raw SQL has no column, so give a `date` there a time in UTC.
 `ant.Inc(&Posts.Votes, 1)` on a `Votes *int` counts a NULL from 0, and
 `SumOf` over no rows returns the zero value (nil for a pointer field).
 
@@ -517,7 +521,8 @@ err = session.SaveChanges(ctx)
   loaded has-one pointer works the same way: replacing or clearing
   `user.Profile` deletes the old profile (or clears its key), unless another parent
   holds it now. A has-one with `Latest` or `Oldest` is a view of many rows, so
-  replacing or clearing it deletes nothing. A soft-deleted old row keeps its key,
+  replacing or clearing it deletes nothing, and `HasOne` and `Join` on it read the row
+  it picks. A soft-deleted old row keeps its key,
   so a unique index on that key must leave deleted rows out
   (`WHERE deleted_at IS NULL`). A target-side `Eq` in a relation `Where` assigns its
   value when the relation gains a row; other scope conditions only filter reads.
@@ -602,6 +607,20 @@ sending SQL), `ErrNotProbe`, `ErrWrongModel`, `ErrJSONPath`, `ErrKeyType`, `ErrN
 client's mistake when it comes from a request), `ErrCursor`, and `ErrQueryInEach`.
 `ant.FailedSQL(err)` returns the statement behind an error, without values. A table
 that does not exist gives `ant.SQLState(err) == "42P01"` on every database.
+
+## Logging
+
+`ant.WithLogger(logger)` sends structured statements to a `*slog.Logger`.
+For readable SQL in development, pass `ant.WithDevelopmentLogger` to `Open`,
+`Wrap` or `Session`. It prints the call site, duration and row count when known. Use a
+`*slog.LevelVar` in place of `nil` to change the level at runtime.
+`ant.LogValues()` opts into showing bound values. Development logs put supported
+values into the displayed SQL; sensitive arguments still show `[redacted]`.
+
+```go
+session := ant.Session(db,
+	ant.WithDevelopmentLogger(os.Stdout, nil, ant.SlowThreshold(150*time.Millisecond)))
+```
 
 ## Databases
 

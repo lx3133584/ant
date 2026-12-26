@@ -49,11 +49,10 @@ type node struct {
 	// scratch says entity is a private copy of the entry's row, as orphan and
 	// vacate make, which the unit may write into as into the entity itself.
 	scratch bool
-	// first says the node's statement runs before every other: the row a
-	// has-one relation let go of gives its foreign key up before the row that
-	// replaces it takes the key, which a unique key on it needs.
-	first  bool
-	walked bool // its relations were followed, as InsertOnly's are not
+	walked  bool // its relations were followed, as InsertOnly's are not
+	// reconciled says its relations were matched with what they held, which is
+	// done once for each entry, wherever its entity moves after.
+	reconciled bool
 	// dropped says the unit let go of the node, as when its entry moved to
 	// another address, so it is no longer the node of its entity.
 	dropped bool
@@ -78,7 +77,14 @@ type nodeWrite struct {
 	// it holds. Only that key and the scope are written, so a save checks that
 	// nothing else the application set there is lost.
 	child bool
+	// first says the node's statement runs before every other: the row a
+	// has-one relation let go of gives its foreign key up before the row that
+	// replaces it takes the key, which a unique key on it needs.
+	first bool
 }
+
+// first reports whether n's statement runs before every other.
+func (n *node) first() bool { return n.writing != nil && n.writing.first }
 
 // links returns the foreign keys to fill before writing n.
 func (n *node) links() []fkLink {
@@ -364,6 +370,14 @@ func (u *unit) add(model *meta.Model, entity unsafe.Pointer) *node {
 	return n
 }
 
+// hold makes n the node of entry, with what the application asked for it.
+func (n *node) hold(entry *track.Entry) {
+	n.entry = entry
+	n.insert = entry.State == track.Added
+	n.remove = entry.State == track.Deleted
+	n.forced = entry.State == track.Modified
+}
+
 // insert schedules an entity, and with related set, walks its relations.
 func (u *unit) insert(model *meta.Model, entity unsafe.Pointer, related bool) error {
 	n := u.add(model, entity)
@@ -388,6 +402,12 @@ func (u *unit) collect() error {
 
 	entries := u.s.tracker.Entries()
 
+	for _, e := range entries {
+		if e.State == track.Deleted {
+			u.s.tracker.SetAside(e)
+		}
+	}
+
 	// Every entry has an address of its own and the unit is new, so each gets a
 	// node, made here in one block and not looked up one by one.
 	nodes := make([]node, len(entries))
@@ -411,16 +431,7 @@ func (u *unit) collect() error {
 			n = u.add(e.Model, e.Entity)
 		}
 
-		n.entry = e
-
-		switch e.State {
-		case track.Added:
-			n.insert = true
-		case track.Deleted:
-			n.remove = true
-		case track.Modified:
-			n.forced = true
-		}
+		n.hold(e)
 	}
 
 	claimed, err := u.claims()
@@ -428,10 +439,16 @@ func (u *unit) collect() error {
 		return err
 	}
 
-	for _, n := range slices.Clone(u.order) {
-		if u.current(n) && n.entry != nil {
-			if err := u.reconcile(n, claimed); err != nil {
-				return err
+	// An element that its parent's reconciling moved has a new node, whose own
+	// relations are still to be reconciled.
+	for left := slices.Clone(u.order); len(left) > 0; left = u.unreconciled() {
+		for _, n := range left {
+			if u.current(n) && n.entry != nil && !n.reconciled {
+				n.reconciled = true
+
+				if err := u.reconcile(n, claimed); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -455,6 +472,20 @@ func (u *unit) collect() error {
 	}
 
 	return nil
+}
+
+// unreconciled returns the nodes of tracked entities whose relations were not
+// reconciled yet.
+func (u *unit) unreconciled() []*node {
+	var out []*node
+
+	for _, n := range u.order {
+		if n.entry != nil && !n.reconciled && !n.scratch {
+			out = append(out, n)
+		}
+	}
+
+	return out
 }
 
 // current reports whether n has not been replaced during reconciliation. Only
@@ -711,7 +742,7 @@ func (u *unit) letGo(link meta.Link, key any) error {
 	}
 
 	if !held[rowID{link.Target, key}] {
-		u.orphan(link, entry).first = true
+		u.writing(u.orphan(link, entry)).first = true
 	}
 
 	return nil
@@ -762,7 +793,9 @@ func (u *unit) heldRows() (map[rowID]bool, error) {
 // another target: the row itself is not written, and its entry is forgotten
 // once the save commits, as the memory is not its own any longer.
 func (u *unit) vacate(entry *track.Entry) {
-	if entry == nil || entry.Holds(entry.Entity) {
+	// A target removed as well keeps its node, which deletes its row by the key
+	// it was loaded with.
+	if entry == nil || entry.State == track.Deleted || entry.Holds(entry.Entity) {
 		return
 	}
 
@@ -851,22 +884,40 @@ func (u *unit) tracksRelation(n *node, r *meta.Relation) bool {
 	return members || parent
 }
 
-// relocate points an entry at the entity's new address, after a slice moved.
+// relocate points an entry at the entity's new address, after a slice moved. What
+// the application asked for goes with the entry: the node found at the address may
+// be one of a row removed from there, whose removal is that row's own.
 func (u *unit) relocate(entry *track.Entry, entity unsafe.Pointer) {
-	u.drop(entry)
-	u.s.tracker.Move(entry, entity)
+	stale := u.drop(entry)
+
+	removed := u.s.tracker.Move(entry, entity)
+
 	n := u.add(entry.Model, entity)
-	n.entry = entry
+	n.hold(entry)
+	n.reconciled = stale != nil && stale.reconciled
+
+	if removed != nil {
+		// Its copy holds no relations to match, and it is only deleted.
+		n := u.add(removed.Model, removed.Entity)
+		n.hold(removed)
+		n.reconciled = true
+	}
 }
 
-// drop removes the node an entry had, if it still owns its address.
-func (u *unit) drop(entry *track.Entry) {
-	if stale := u.nodes[entry.Entity]; stale != nil && stale.entry == entry {
-		stale.dropped = true
-
-		delete(u.nodes, entry.Entity)
-		u.order = slices.DeleteFunc(u.order, func(other *node) bool { return other == stale })
+// drop removes the node an entry had, if it still owns its address, and returns
+// it.
+func (u *unit) drop(entry *track.Entry) *node {
+	stale := u.nodes[entry.Entity]
+	if stale == nil || stale.entry != entry {
+		return nil
 	}
+
+	stale.dropped = true
+
+	delete(u.nodes, entry.Entity)
+	u.order = slices.DeleteFunc(u.order, func(other *node) bool { return other == stale })
+
+	return stale
 }
 
 // follow schedules one related entity and the foreign key between the two. A
@@ -959,10 +1010,7 @@ func (u *unit) scope(n *node, r *meta.Relation) {
 			continue
 		}
 
-		value := param.Value
-		if secret, ok := value.(qb.Secret); ok {
-			value = secret.V
-		}
+		value := given(param.Value)
 
 		current := f.Value(n.entity)
 		equal := reflect.DeepEqual(current.Interface(), value)
@@ -1157,7 +1205,7 @@ func (u *unit) sorted() ([]*node, error) {
 	}
 
 	for _, n := range u.order {
-		if !n.remove && n.first {
+		if !n.remove && n.first() {
 			if err := visit(n); err != nil {
 				return nil, err
 			}
@@ -1165,7 +1213,7 @@ func (u *unit) sorted() ([]*node, error) {
 	}
 
 	for _, n := range u.order {
-		if !n.remove && !n.first {
+		if !n.remove && !n.first() {
 			if err := visit(n); err != nil {
 				return nil, err
 			}
@@ -1321,6 +1369,36 @@ func childrenAmong(rows []*node) map[*node][]*node {
 	return children
 }
 
+// bytesOnly reports whether t is a slice of bytes that does not scan itself.
+func bytesOnly(t reflect.Type) bool {
+	return t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 &&
+		!reflect.PointerTo(t).Implements(reflect.TypeFor[sql.Scanner]())
+}
+
+// setKey sets f, a field of entity that refers to another row, to that row's key
+// in the form meta.Field.Key gives it. The two may differ in type, as an int64
+// key and an int32 foreign key do, and a key that f can't hold is an error. A Go
+// conversion would cut it down to the key of another row, and make a character
+// of a number. secret keeps the key out of the error.
+func setKey(f *meta.Field, entity unsafe.Pointer, key any, secret bool) error {
+	dest := f.Addr(entity)
+
+	// A binary key comes as a string, which ConvertAssign puts in a []byte and in
+	// no type made of one.
+	if text, ok := key.(string); ok && bytesOnly(f.Type) {
+		reflect.ValueOf(dest).Elem().SetBytes([]byte(text))
+
+		return nil
+	}
+
+	err := sql.ConvertAssign(driver.ScanContext{}, dest, key)
+	if err != nil && (secret || f.Sensitive) {
+		return fmt.Errorf("the key %v does not fit in a %s", printed(key, true), f.Type)
+	}
+
+	return err
+}
+
 // assignForeignKeys copies parent keys into n, and returns the fields it changed.
 func (n *node) assignForeignKeys() ([]*meta.Field, error) {
 	var changed []*meta.Field
@@ -1342,7 +1420,7 @@ func (n *node) assignForeignKeys() ([]*meta.Field, error) {
 			n.restore = append(n.restore, prior{l.field, copyOf(l.field, n.entity)})
 		}
 
-		if err := sql.ConvertAssign(driver.ScanContext{}, l.field.Addr(n.entity), key); err != nil {
+		if err := setKey(l.field, n.entity, key, l.source.Sensitive); err != nil {
 			return nil, fmt.Errorf("ant: set foreign key %s: %w", l.field.Name, err)
 		}
 
@@ -1761,7 +1839,7 @@ func (n *node) loses(row unsafe.Pointer) error {
 			"the key to link the row as it is",
 		ErrNotTracked,
 		n.model.Type.Name(),
-		key,
+		printed(key, hasSensitiveKey(n.model)),
 		strings.Join(lost, ", "),
 	)
 }
@@ -1824,7 +1902,7 @@ func (u *unit) saved(ctx context.Context) {
 // remove deletes the rows of the removals that run first, or of the others.
 func (u *unit) remove(ctx context.Context, to exec.Executor, removals []*node, first bool) error {
 	for _, n := range removals {
-		if n.first != first {
+		if n.first() != first {
 			continue
 		}
 
@@ -2432,9 +2510,9 @@ func (n *node) keyMatch() (rowMatch, error) {
 
 	for i, f := range keys {
 		if loaded {
-			m.values[i] = n.entry.OriginalValue(f).Interface()
+			m.values[i] = asDay(f, n.entry.OriginalValue(f).Interface())
 		} else {
-			m.values[i] = f.Value(n.entity).Interface()
+			m.values[i] = asDay(f, f.Value(n.entity).Interface())
 		}
 	}
 
@@ -2901,7 +2979,7 @@ func (u *unit) readBack(
 
 		key, _ := n.model.KeyOf(n.entity)
 
-		return &ConcurrencyError{Model: n.model.Type.Name(), Key: key}
+		return concurrencyError(n.model, key)
 	}
 
 	dest := make([]any, len(back))
@@ -2985,7 +3063,7 @@ func (u *unit) check(n *node, m *rowMatch) {
 			value = nil
 		}
 
-		m.values = append(m.values, value)
+		m.values = append(m.values, asDay(f, value))
 	}
 }
 
@@ -3110,7 +3188,7 @@ func (u *unit) writeRow(ctx context.Context, to exec.Executor, n *node, w *rowWr
 
 		key, _ := n.model.KeyOf(n.entity)
 
-		return &ConcurrencyError{Model: n.model.Type.Name(), Key: key}
+		return concurrencyError(n.model, key)
 	}
 
 	return nil
@@ -3292,7 +3370,7 @@ func (u *unit) remember(n *node) track.Change {
 
 		for _, entity := range r.Related(n.entity) {
 			if key, ok := link.Target.KeyOf(entity); ok {
-				current[key] = u.s.tracker.Get(entity)
+				current[key] = u.s.tracker.Member(entity)
 			}
 		}
 
